@@ -42,6 +42,7 @@ const projects = ref([])
 const currentProject = ref(null)
 const selectedProjectIds = ref(new Set())
 const projectSelectionInitialized = ref(false)
+const currentProjectInitialized = ref(false)
 
 const projectForm = ref({
   name: '',
@@ -536,13 +537,13 @@ function markerCountLabel(count) {
   return String(count)
 }
 
-function markerStyleForCount(count, selected = false, kind = 'cluster') {
+function markerStyleForCount(count, selected = false, kind = 'cluster', current = false) {
   const label = markerCountLabel(count)
-  const key = `${kind}:${selected ? 'selected' : 'normal'}:${label}`
+  const key = `${kind}:${selected ? 'selected' : 'normal'}:${current ? 'current' : 'other'}:${label}`
 
   if (!markerCountStyleCache.has(key)) {
-    const fillColor = '#2563eb'
-    const labelColor = selected ? '#c2410c' : '#1d4ed8'
+    const fillColor = current ? '#ef4444' : '#2563eb'
+    const labelColor = current ? '#b91c1c' : selected ? '#c2410c' : '#1d4ed8'
     const scale = selected ? 1.14 : kind === 'single' ? 0.98 : 1
 
     markerCountStyleCache.set(key, new Style({
@@ -596,17 +597,34 @@ function clusteredFeatureHasSelected(clusteredFeatures) {
   })
 }
 
+function assetProjectId(asset) {
+  return Number(asset?.display_project_id ?? asset?.project_id ?? 0)
+}
+
+function assetBelongsToCurrentProject(asset) {
+  return Boolean(currentProjectId.value) && assetProjectId(asset) === Number(currentProjectId.value)
+}
+
+function clusteredFeatureHasCurrentProject(clusteredFeatures, feature) {
+  const features = Array.isArray(clusteredFeatures) && clusteredFeatures.length > 0
+    ? clusteredFeatures
+    : [feature]
+
+  return features.some((item) => featureAssets(item).some((asset) => assetBelongsToCurrentProject(asset)))
+}
+
 function markerStyleFunction(feature) {
   const clusteredFeatures = feature.get('features')
   const count = Array.isArray(clusteredFeatures) ? clusteredFeatures.length : Number(feature.get('point_count') || 1)
   const selected = clusteredFeatureHasSelected(clusteredFeatures)
+  const current = clusteredFeatureHasCurrentProject(clusteredFeatures, feature)
 
   if (count > 1) {
-    return markerStyleForCount(count, selected, 'cluster')
+    return markerStyleForCount(count, selected, 'cluster', current)
   }
 
   const singleLabel = singleMarkerLabelFromCluster(clusteredFeatures, feature)
-  return markerStyleForCount(singleLabel, selected, 'single')
+  return markerStyleForCount(singleLabel, selected, 'single', current)
 }
 
 function parseCoordinate(value) {
@@ -877,6 +895,77 @@ function updateMapMarkers(shouldFit = false) {
 
   updateVisibleClusterStats()
   refreshMapSize()
+}
+
+function fitMapToAssetList(assetList, emptyMessage = '暂无可定位点位。') {
+  if (!mapInstance) {
+    projectMessage.value = '地图尚未初始化，暂时不能定位。'
+    return false
+  }
+
+  const coordinates = []
+
+  for (const asset of assetList || []) {
+    if (!isValidMapAsset(asset)) {
+      continue
+    }
+
+    const latitude = parseCoordinate(asset.latitude)
+    const longitude = parseCoordinate(asset.longitude)
+    coordinates.push(fromLonLat([longitude, latitude]))
+  }
+
+  if (coordinates.length === 0) {
+    projectMessage.value = emptyMessage
+    return false
+  }
+
+  if (coordinates.length === 1) {
+    mapInstance.getView().animate({
+      center: coordinates[0],
+      zoom: 15,
+      duration: 350,
+    })
+  } else {
+    mapInstance.getView().fit(boundingExtent(coordinates), {
+      padding: [42, 42, 42, 42],
+      maxZoom: 17,
+      duration: 350,
+    })
+  }
+
+  return true
+}
+
+async function zoomToSelectedProjectPoints() {
+  if (selectedProjectIdList.value.length === 0) {
+    projectMessage.value = '当前未选择任何项目，请先勾选需要显示的项目。'
+    return
+  }
+
+  await loadMapAssets(null, { fit: false })
+  const fitted = fitMapToAssetList(mapAssets.value)
+
+  if (!fitted) {
+    projectMessage.value = '当前已勾选项目暂无可定位点位。'
+  }
+}
+
+async function zoomToProjectPoints(project) {
+  if (!project?.id) {
+    return
+  }
+
+  try {
+    const projectAssets = await fetchMapAssetsForProject(project.id)
+    const fitted = fitMapToAssetList(projectAssets)
+
+    if (!fitted) {
+      projectMessage.value = `项目“${project.name}”暂无可定位点位。`
+    }
+  } catch (error) {
+    projectMessage.value = `定位项目点位失败：${error.message}`
+  }
 }
 
 async function fetchMapAssetsForProject(projectId) {
@@ -2703,9 +2792,7 @@ async function saveManualGps() {
   }
 }
 
-async function loadProjects(options = {}) {
-  const recordOperation = Boolean(options.recordOperation)
-
+async function loadProjects() {
   try {
     const response = await fetch(`${API_BASE}/api/projects`)
 
@@ -2734,13 +2821,11 @@ async function loadProjects(options = {}) {
     selectedProjectIds.value = nextSelectedIds
     projectMessage.value = `已加载 ${projects.value.length} 个项目。`
 
-    if (recordOperation) {
-      addProjectOperationLog('刷新项目列表', `刷新项目列表成功：${projects.value.length} 个项目。`)
-    }
-
-    if (!currentProject.value && projects.value.length > 0) {
+    if (!currentProjectInitialized.value && !currentProject.value && projects.value.length > 0) {
       currentProject.value = projects.value[0]
     }
+
+    currentProjectInitialized.value = true
 
     if (currentProject.value?.id) {
       const updatedCurrent = projects.value.find((item) => Number(item.id) === Number(currentProject.value.id))
@@ -2748,14 +2833,7 @@ async function loadProjects(options = {}) {
     }
   } catch (error) {
     projectMessage.value = error.message
-    if (recordOperation) {
-      addProjectOperationLog('刷新项目列表失败', error.message)
-    }
   }
-}
-
-async function refreshProjectList() {
-  await loadProjects({ recordOperation: true })
 }
 
 async function loadProjectTrash() {
@@ -2873,7 +2951,6 @@ async function createProject() {
 
   if (!name) {
     projectCreateMessage.value = '请先填写项目名称。'
-    addProjectOperationLog('创建项目失败', '创建项目失败：请先填写项目名称。')
     return
   }
 
@@ -2907,7 +2984,7 @@ async function createProject() {
     projectCreateDialogOpen.value = false
 
     projectMessage.value = `项目创建成功：${data.name || name}`
-    addProjectOperationLog('创建项目', `创建项目：${data.name || name}`)
+    addProjectOperationLog('新建项目', `新建项目：${data.name || name}`)
 
     await loadProjects()
 
@@ -2921,7 +2998,6 @@ async function createProject() {
     }
   } catch (error) {
     projectCreateMessage.value = error.message
-    addProjectOperationLog('创建项目失败', error.message)
   } finally {
     projectCreating.value = false
   }
@@ -2951,7 +3027,6 @@ async function saveProjectEdit(project) {
 
   if (!name) {
     projectMessage.value = '项目名称不能为空。'
-    addProjectOperationLog('编辑项目失败', '编辑项目失败：项目名称不能为空。')
     return
   }
 
@@ -2987,7 +3062,6 @@ async function saveProjectEdit(project) {
     addProjectOperationLog('编辑项目', `编辑项目：${updatedProject.name || name}`)
   } catch (error) {
     projectMessage.value = error.message
-    addProjectOperationLog('编辑项目失败', error.message)
   } finally {
     projectEditSaving.value = false
   }
@@ -3040,13 +3114,12 @@ async function deleteProject(project) {
       projectMessage.value = `项目“${project.name}”已移入回收站。`
     }
 
-    addProjectOperationLog('项目移入回收站', projectMessage.value)
+    addProjectOperationLog('删除项目到回收站', `删除项目到回收站：${project.name}`)
     await loadProjectTrash()
     await loadAssets()
     await refreshAllTaskData()
   } catch (error) {
     projectMessage.value = error.message
-    addProjectOperationLog('项目移入回收站失败', error.message)
   } finally {
     projectDeleteRunning.value = false
   }
@@ -3081,12 +3154,11 @@ async function restoreProject(project) {
     }
 
     projectMessage.value = `项目“${restored.name || project.name}”已从回收站恢复。`
-    addProjectOperationLog('恢复项目', `恢复项目：${restored.name || project.name}`)
+    addProjectOperationLog('从回收站恢复项目', `从回收站恢复项目：${restored.name || project.name}`)
     await loadAssets()
     await refreshAllTaskData()
   } catch (error) {
     projectMessage.value = error.message
-    addProjectOperationLog('恢复项目失败', error.message)
   } finally {
     projectTrashActionRunning.value = false
   }
@@ -3121,31 +3193,29 @@ async function hardDeleteProject(project) {
     await loadProjects()
     await loadProjectTrash()
     projectMessage.value = `项目“${project.name}”已彻底删除数据库记录，照片文件未被物理删除。`
-    addProjectOperationLog('彻底删除项目', `彻底删除项目：${project.name}`)
+    addProjectOperationLog('从回收站彻底删除项目', `从回收站彻底删除项目：${project.name}`)
     await loadAssets()
     await refreshAllTaskData()
   } catch (error) {
     projectMessage.value = error.message
-    addProjectOperationLog('彻底删除项目失败', error.message)
   } finally {
     projectTrashActionRunning.value = false
   }
 }
 
 async function setCurrentProject(project) {
-  currentProject.value = project
+  const isCurrentProject = Number(currentProject.value?.id) === Number(project?.id)
+  currentProject.value = isCurrentProject ? null : project
   uploadMessage.value = ''
   taskMessage.value = ''
   trackedTaskMessage.value = ''
   trackedTask.value = null
   trackedTaskId.value = null
   selectedAssetId.value = null
-  cancelManualGps('已切换项目，补点模式已退出。')
+  cancelManualGps(isCurrentProject ? '已取消当前项目，补点模式已退出。' : '已切换当前项目，补点模式已退出。')
   refreshMarkerStyles()
 
-  await loadAssets(project.id)
   await refreshAllTaskData()
-  addProjectOperationLog('设置当前上传项目', `设置当前上传项目：${project.name}`)
 }
 
 async function fetchAssetsForProject(projectId) {
@@ -3239,7 +3309,7 @@ function extractTaskIds(data) {
 
 async function uploadPhotos() {
   if (!currentProject.value?.id) {
-    uploadMessage.value = '请先选择一个项目，然后再上传照片。'
+    uploadMessage.value = '请先在项目页设置当前上传项目。'
     return
   }
 
@@ -3954,16 +4024,12 @@ watch(isDiagnosticsPage, async (isDiagnostic) => {
 })
 
 watch(currentProject, async (project) => {
-  if (!project?.id) {
-    assets.value = []
-    return
-  }
+  refreshMarkerStyles()
 
   await nextTick()
-  await loadAssets(project.id)
   await refreshAllTaskData()
 
-  if (activeTaskCount.value > 0) {
+  if (project?.id && activeTaskCount.value > 0) {
     startSmartPolling('当前项目存在等待中或处理中的后台任务，已自动启动智能轮询。')
   }
 })
@@ -4136,15 +4202,21 @@ onBeforeUnmount(() => {
           <template v-if="activeSidebarTab === 'project'">
             <div class="card project-card-shell">
               <div class="project-page-actions">
-                <button class="primary-btn project-create-btn" type="button" @click="openCreateProjectDialog">＋ 创建项目</button>
+                <button class="project-create-btn" type="button" @click="openCreateProjectDialog">＋ 创建项目</button>
                 <button
-                  class="project-refresh-btn"
                   type="button"
-                  title="刷新项目列表：从数据库重新读取项目名称、编号、说明和统计信息。"
-                  aria-label="刷新项目列表：从数据库重新读取项目名称、编号、说明和统计信息。"
-                  @click="refreshProjectList"
+                  class="project-map-fit-btn"
+                  title="缩放到所有已勾选项目点位范围"
+                  aria-label="缩放到所有已勾选项目点位范围"
+                  @click="zoomToSelectedProjectPoints"
                 >
-                  ⟳
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M8 4H5a1 1 0 0 0-1 1v3" />
+                    <path d="M16 4h3a1 1 0 0 1 1 1v3" />
+                    <path d="M8 20H5a1 1 0 0 1-1-1v-3" />
+                    <path d="M16 20h3a1 1 0 0 0 1-1v-3" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
                 </button>
                 <button
                   type="button"
@@ -4249,7 +4321,7 @@ onBeforeUnmount(() => {
                   <strong>项目回收站</strong>
                   <button
                     type="button"
-                    class="project-refresh-btn project-trash-refresh"
+                    class="project-trash-refresh"
                     title="刷新回收站项目列表"
                     @click="loadProjectTrash"
                   >
@@ -4333,16 +4405,19 @@ onBeforeUnmount(() => {
 
                   <div class="project-card-actions">
                     <button
-                      :class="project.id === currentProject?.id ? 'disabled-btn small-btn' : 'primary-btn small-btn'"
+                      :class="project.id === currentProject?.id ? 'secondary-btn small-btn' : 'primary-btn small-btn'"
                       @click="setCurrentProject(project)"
                     >
-                      {{ project.id === currentProject?.id ? '当前项目' : '设为当前项目' }}
+                      {{ project.id === currentProject?.id ? '取消当前项目' : '设为当前项目' }}
                     </button>
                     <button class="secondary-btn small-btn" title="编辑项目名称、编号和说明" @click="startEditProject(project)">
                       编辑
                     </button>
-                    <button class="danger-btn small-btn" :disabled="projectDeleteRunning" title="移入回收站" @click="deleteProject(project)">
-                      移入回收站
+                    <button class="light-btn small-btn" title="缩放到本项目全部点位范围" @click="zoomToProjectPoints(project)">
+                      定位
+                    </button>
+                    <button class="danger-btn small-btn" :disabled="projectDeleteRunning" title="删除项目到回收站" @click="deleteProject(project)">
+                      删除
                     </button>
                   </div>
                 </template>

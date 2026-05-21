@@ -875,31 +875,8 @@ select:focus {
 }
 
 .project-create-btn {
-  min-height: 32px;
-  padding-inline: 12px;
-}
-
-.project-refresh-btn {
-  width: 32px;
-  height: 32px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid #d8e1ee;
-  border-radius: 9px;
-  background: #ffffff;
-  color: #475569;
-  font-size: 16px;
-  font-weight: 800;
-  line-height: 1;
-  cursor: pointer;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
-}
-
-.project-refresh-btn:hover {
-  border-color: #93c5fd;
-  background: #f1f7ff;
-  color: #1d4ed8;
+  min-height: 30px;
+  padding: 5px 9px;
 }
 
 .project-list-header {
@@ -971,24 +948,51 @@ select:focus {
   font-size: 11px;
 }
 
+.project-create-btn,
 .project-trash-toggle,
-.project-log-toggle {
-  min-height: 27px;
-  padding: 4px 8px;
+.project-map-fit-btn,
+.project-log-toggle,
+.project-trash-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 5px 9px;
   border: 1px solid #d8e1ee;
   border-radius: 8px;
   background: #ffffff;
   color: #475569;
   font-size: 11px;
   font-weight: 800;
+  line-height: 1.15;
   cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
 }
 
+.project-create-btn:hover,
 .project-trash-toggle:hover,
-.project-log-toggle:hover {
+.project-map-fit-btn:hover,
+.project-log-toggle:hover,
+.project-trash-refresh:hover {
   border-color: #bfdbfe;
   background: #eff6ff;
   color: #1d4ed8;
+}
+
+.project-map-fit-btn {
+  width: 30px;
+  padding: 0;
+  color: #334155;
+}
+
+.project-map-fit-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .project-log-toggle {
