@@ -4201,41 +4201,6 @@ onBeforeUnmount(() => {
         <div class="sidebar-tab-content">
           <template v-if="activeSidebarTab === 'project'">
             <div class="card project-card-shell">
-              <div class="project-page-actions">
-                <button class="project-create-btn" type="button" @click="openCreateProjectDialog">＋ 创建项目</button>
-                <button
-                  type="button"
-                  class="project-map-fit-btn"
-                  title="缩放到所有已勾选项目点位范围"
-                  aria-label="缩放到所有已勾选项目点位范围"
-                  @click="zoomToSelectedProjectPoints"
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                    <path d="M8 4H5a1 1 0 0 0-1 1v3" />
-                    <path d="M16 4h3a1 1 0 0 1 1 1v3" />
-                    <path d="M8 20H5a1 1 0 0 1-1-1v-3" />
-                    <path d="M16 20h3a1 1 0 0 0 1-1v-3" />
-                    <circle cx="12" cy="12" r="3" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  class="project-trash-toggle"
-                  title="打开项目回收站：查看、恢复或彻底删除已移入回收站的项目。"
-                  @click="toggleProjectTrash"
-                >
-                  回收站 {{ projectTrash.length }}
-                </button>
-                <button
-                  type="button"
-                  class="project-log-toggle"
-                  title="查看本次页面打开后的项目操作记录。"
-                  @click="openProjectLogDialog"
-                >
-                  操作记录
-                </button>
-              </div>
-
               <div v-if="projectCreateDialogOpen" class="project-dialog-backdrop" @click.self="closeCreateProjectDialog">
                 <section class="project-dialog" role="dialog" aria-modal="true" aria-label="创建项目">
                   <div class="project-dialog-header">
@@ -4297,23 +4262,53 @@ onBeforeUnmount(() => {
                   <h3>项目列表</h3>
                   <span class="project-upload-chip">当前上传：{{ currentUploadProjectLabel }}</span>
                 </div>
-                <div class="project-list-meta-row">
-                  <span class="project-scope-chip">显示范围：{{ selectedProjectCount }} / {{ projects.length }}</span>
-                  <label class="project-sort-control">
-                    <span>排序</span>
-                    <select v-model="projectSortMode">
-                      <option value="created_desc">创建时间：新到旧</option>
-                      <option value="created_asc">创建时间：旧到新</option>
-                      <option value="name_asc">项目名称：升序</option>
-                      <option value="name_desc">项目名称：降序</option>
-                      <option value="photo_desc">照片数量：多到少</option>
-                      <option value="photo_asc">照片数量：少到多</option>
-                    </select>
-                  </label>
+                <div class="project-list-control-box">
+                  <div class="project-list-meta-row">
+                    <span class="project-scope-chip">显示范围：{{ selectedProjectCount }} / {{ projects.length }}</span>
+                    <label class="project-sort-control">
+                      <span>排序</span>
+                      <select v-model="projectSortMode">
+                        <option value="created_desc">创建时间：新到旧</option>
+                        <option value="created_asc">创建时间：旧到新</option>
+                        <option value="name_asc">项目名称：升序</option>
+                        <option value="name_desc">项目名称：降序</option>
+                        <option value="photo_desc">照片数量：多到少</option>
+                        <option value="photo_asc">照片数量：少到多</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="project-page-actions">
+                    <button class="project-create-btn" type="button" @click="openCreateProjectDialog">创建项目</button>
+                    <button
+                      type="button"
+                      class="project-map-fit-btn"
+                      title="缩放到所有已勾选项目点位范围"
+                      aria-label="缩放到所有已勾选项目点位范围"
+                      @click="zoomToSelectedProjectPoints"
+                    >
+                      缩放
+                    </button>
+                    <button
+                      type="button"
+                      class="project-trash-toggle"
+                      title="打开项目回收站：查看、恢复或彻底删除已移入回收站的项目。"
+                      @click="toggleProjectTrash"
+                    >
+                      回收站 {{ projectTrash.length }}
+                    </button>
+                    <button
+                      type="button"
+                      class="project-log-toggle"
+                      title="查看本次页面打开后的项目操作记录。"
+                      @click="openProjectLogDialog"
+                    >
+                      操作记录
+                    </button>
+                  </div>
+                  <p v-if="currentProjectHidden" class="project-inline-note">
+                    当前项目已从显示范围隐藏；上传照片、新建点位和后台任务仍会归属到该项目。
+                  </p>
                 </div>
-                <p v-if="currentProjectHidden" class="project-inline-note">
-                  当前项目已从显示范围隐藏；上传照片、新建点位和后台任务仍会归属到该项目。
-                </p>
               </div>
 
               <div v-if="projectTrashOpen" class="project-trash-panel">

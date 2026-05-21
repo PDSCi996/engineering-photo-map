@@ -871,7 +871,7 @@ select:focus {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin: 2px 0 10px;
+  margin: 0;
 }
 
 .project-create-btn {
@@ -881,8 +881,13 @@ select:focus {
 
 .project-list-header {
   display: grid;
-  gap: 6px;
-  margin: 10px 0 8px;
+  gap: 7px;
+  margin: 4px 0 8px;
+}
+
+.project-list-control-box {
+  display: grid;
+  gap: 8px;
   padding: 9px 10px;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
@@ -980,19 +985,7 @@ select:focus {
 }
 
 .project-map-fit-btn {
-  width: 30px;
-  padding: 0;
   color: #334155;
-}
-
-.project-map-fit-btn svg {
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .project-log-toggle {
