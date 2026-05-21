@@ -868,6 +868,7 @@ select:focus {
 
 .project-page-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin: 2px 0 10px;
@@ -970,7 +971,8 @@ select:focus {
   font-size: 11px;
 }
 
-.project-trash-toggle {
+.project-trash-toggle,
+.project-log-toggle {
   min-height: 27px;
   padding: 4px 8px;
   border: 1px solid #d8e1ee;
@@ -982,10 +984,15 @@ select:focus {
   cursor: pointer;
 }
 
-.project-trash-toggle:hover {
+.project-trash-toggle:hover,
+.project-log-toggle:hover {
   border-color: #bfdbfe;
   background: #eff6ff;
   color: #1d4ed8;
+}
+
+.project-log-toggle {
+  color: #334155;
 }
 
 .project-trash-panel {
@@ -1109,6 +1116,47 @@ select:focus {
   justify-content: flex-end;
   gap: 7px;
   margin-top: 10px;
+}
+
+.project-log-dialog {
+  max-height: min(70vh, 560px);
+  display: flex;
+  flex-direction: column;
+}
+
+.project-log-list {
+  display: grid;
+  gap: 7px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.project-log-item {
+  display: grid;
+  gap: 3px;
+  padding: 8px 9px;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #93c5fd;
+  border-radius: 9px;
+  background: #f8fafc;
+}
+
+.project-log-item time {
+  color: #64748b;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.project-log-item strong {
+  color: #0f172a;
+  font-size: 12px;
+}
+
+.project-log-item p {
+  margin: 0;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .project-selection-toolbar {

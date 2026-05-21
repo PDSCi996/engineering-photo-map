@@ -64,6 +64,8 @@ const projectTrash = ref([])
 const projectTrashOpen = ref(false)
 const projectTrashLoading = ref(false)
 const projectTrashActionRunning = ref(false)
+const projectLogOpen = ref(false)
+const projectOperationLogs = ref([])
 
 const projectMessage = ref('')
 const uploadMessage = ref('')
@@ -325,6 +327,38 @@ function projectPhotoCount(project) {
 
 function projectTaskCount(project) {
   return Number(project?.task_count || 0)
+}
+
+function addProjectOperationLog(type, message) {
+  const text = String(message || '').trim()
+
+  if (!text) {
+    return
+  }
+
+  projectMessage.value = text
+  projectOperationLogs.value = [
+    {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      time: new Date().toISOString(),
+      type,
+      message: text,
+    },
+    ...projectOperationLogs.value,
+  ].slice(0, 80)
+}
+
+function openProjectLogDialog() {
+  projectCreateDialogOpen.value = false
+  projectLogOpen.value = true
+}
+
+function closeProjectLogDialog() {
+  projectLogOpen.value = false
+}
+
+function clearProjectOperationLogs() {
+  projectOperationLogs.value = []
 }
 
 const assetStats = computed(() => {
@@ -2669,7 +2703,9 @@ async function saveManualGps() {
   }
 }
 
-async function loadProjects() {
+async function loadProjects(options = {}) {
+  const recordOperation = Boolean(options.recordOperation)
+
   try {
     const response = await fetch(`${API_BASE}/api/projects`)
 
@@ -2698,6 +2734,10 @@ async function loadProjects() {
     selectedProjectIds.value = nextSelectedIds
     projectMessage.value = `已加载 ${projects.value.length} 个项目。`
 
+    if (recordOperation) {
+      addProjectOperationLog('刷新项目列表', `刷新项目列表成功：${projects.value.length} 个项目。`)
+    }
+
     if (!currentProject.value && projects.value.length > 0) {
       currentProject.value = projects.value[0]
     }
@@ -2708,7 +2748,14 @@ async function loadProjects() {
     }
   } catch (error) {
     projectMessage.value = error.message
+    if (recordOperation) {
+      addProjectOperationLog('刷新项目列表失败', error.message)
+    }
   }
+}
+
+async function refreshProjectList() {
+  await loadProjects({ recordOperation: true })
 }
 
 async function loadProjectTrash() {
@@ -2807,6 +2854,7 @@ function resetProjectForm() {
 function openCreateProjectDialog() {
   resetProjectForm()
   projectCreateMessage.value = ''
+  projectLogOpen.value = false
   projectCreateDialogOpen.value = true
 }
 
@@ -2825,6 +2873,7 @@ async function createProject() {
 
   if (!name) {
     projectCreateMessage.value = '请先填写项目名称。'
+    addProjectOperationLog('创建项目失败', '创建项目失败：请先填写项目名称。')
     return
   }
 
@@ -2858,6 +2907,7 @@ async function createProject() {
     projectCreateDialogOpen.value = false
 
     projectMessage.value = `项目创建成功：${data.name || name}`
+    addProjectOperationLog('创建项目', `创建项目：${data.name || name}`)
 
     await loadProjects()
 
@@ -2871,6 +2921,7 @@ async function createProject() {
     }
   } catch (error) {
     projectCreateMessage.value = error.message
+    addProjectOperationLog('创建项目失败', error.message)
   } finally {
     projectCreating.value = false
   }
@@ -2900,6 +2951,7 @@ async function saveProjectEdit(project) {
 
   if (!name) {
     projectMessage.value = '项目名称不能为空。'
+    addProjectOperationLog('编辑项目失败', '编辑项目失败：项目名称不能为空。')
     return
   }
 
@@ -2932,8 +2984,10 @@ async function saveProjectEdit(project) {
 
     cancelEditProject()
     projectMessage.value = `项目已保存：${updatedProject.name || name}`
+    addProjectOperationLog('编辑项目', `编辑项目：${updatedProject.name || name}`)
   } catch (error) {
     projectMessage.value = error.message
+    addProjectOperationLog('编辑项目失败', error.message)
   } finally {
     projectEditSaving.value = false
   }
@@ -2986,11 +3040,13 @@ async function deleteProject(project) {
       projectMessage.value = `项目“${project.name}”已移入回收站。`
     }
 
+    addProjectOperationLog('项目移入回收站', projectMessage.value)
     await loadProjectTrash()
     await loadAssets()
     await refreshAllTaskData()
   } catch (error) {
     projectMessage.value = error.message
+    addProjectOperationLog('项目移入回收站失败', error.message)
   } finally {
     projectDeleteRunning.value = false
   }
@@ -3025,10 +3081,12 @@ async function restoreProject(project) {
     }
 
     projectMessage.value = `项目“${restored.name || project.name}”已从回收站恢复。`
+    addProjectOperationLog('恢复项目', `恢复项目：${restored.name || project.name}`)
     await loadAssets()
     await refreshAllTaskData()
   } catch (error) {
     projectMessage.value = error.message
+    addProjectOperationLog('恢复项目失败', error.message)
   } finally {
     projectTrashActionRunning.value = false
   }
@@ -3063,10 +3121,12 @@ async function hardDeleteProject(project) {
     await loadProjects()
     await loadProjectTrash()
     projectMessage.value = `项目“${project.name}”已彻底删除数据库记录，照片文件未被物理删除。`
+    addProjectOperationLog('彻底删除项目', `彻底删除项目：${project.name}`)
     await loadAssets()
     await refreshAllTaskData()
   } catch (error) {
     projectMessage.value = error.message
+    addProjectOperationLog('彻底删除项目失败', error.message)
   } finally {
     projectTrashActionRunning.value = false
   }
@@ -3085,6 +3145,7 @@ async function setCurrentProject(project) {
 
   await loadAssets(project.id)
   await refreshAllTaskData()
+  addProjectOperationLog('设置当前上传项目', `设置当前上传项目：${project.name}`)
 }
 
 async function fetchAssetsForProject(projectId) {
@@ -4081,13 +4142,27 @@ onBeforeUnmount(() => {
                   type="button"
                   title="刷新项目列表：从数据库重新读取项目名称、编号、说明和统计信息。"
                   aria-label="刷新项目列表：从数据库重新读取项目名称、编号、说明和统计信息。"
-                  @click="loadProjects"
+                  @click="refreshProjectList"
                 >
                   ⟳
                 </button>
+                <button
+                  type="button"
+                  class="project-trash-toggle"
+                  title="打开项目回收站：查看、恢复或彻底删除已移入回收站的项目。"
+                  @click="toggleProjectTrash"
+                >
+                  回收站 {{ projectTrash.length }}
+                </button>
+                <button
+                  type="button"
+                  class="project-log-toggle"
+                  title="查看本次页面打开后的项目操作记录。"
+                  @click="openProjectLogDialog"
+                >
+                  操作记录
+                </button>
               </div>
-
-              <div v-if="projectMessage" class="message-box">{{ projectMessage }}</div>
 
               <div v-if="projectCreateDialogOpen" class="project-dialog-backdrop" @click.self="closeCreateProjectDialog">
                 <section class="project-dialog" role="dialog" aria-modal="true" aria-label="创建项目">
@@ -4122,6 +4197,29 @@ onBeforeUnmount(() => {
                 </section>
               </div>
 
+              <div v-if="projectLogOpen" class="project-dialog-backdrop" @click.self="closeProjectLogDialog">
+                <section class="project-dialog project-log-dialog" role="dialog" aria-modal="true" aria-label="操作记录">
+                  <div class="project-dialog-header">
+                    <h3>操作记录</h3>
+                    <button type="button" class="project-dialog-close" aria-label="关闭操作记录" @click="closeProjectLogDialog">×</button>
+                  </div>
+
+                  <div v-if="projectOperationLogs.length === 0" class="empty-box">暂无操作记录。</div>
+                  <div v-else class="project-log-list">
+                    <article v-for="record in projectOperationLogs" :key="record.id" class="project-log-item">
+                      <time>{{ formatDate(record.time) }}</time>
+                      <strong>{{ record.type }}</strong>
+                      <p>{{ record.message }}</p>
+                    </article>
+                  </div>
+
+                  <div class="project-dialog-actions">
+                    <button class="light-btn small-btn" type="button" @click="clearProjectOperationLogs">清空记录</button>
+                    <button class="secondary-btn small-btn" type="button" @click="closeProjectLogDialog">关闭</button>
+                  </div>
+                </section>
+              </div>
+
               <div class="project-list-header">
                 <div class="project-list-title-row">
                   <h3>项目列表</h3>
@@ -4140,14 +4238,6 @@ onBeforeUnmount(() => {
                       <option value="photo_asc">照片数量：少到多</option>
                     </select>
                   </label>
-                  <button
-                    type="button"
-                    class="project-trash-toggle"
-                    title="打开项目回收站：查看、恢复或彻底删除已移入回收站的项目。"
-                    @click="toggleProjectTrash"
-                  >
-                    回收站 {{ projectTrash.length }}
-                  </button>
                 </div>
                 <p v-if="currentProjectHidden" class="project-inline-note">
                   当前项目已从显示范围隐藏；上传照片、新建点位和后台任务仍会归属到该项目。
