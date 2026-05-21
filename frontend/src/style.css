@@ -856,6 +856,27 @@ select:focus {
   color: #1e3a8a;
 }
 
+.photo-upload-project-row,
+.photo-upload-action-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  width: 100%;
+  gap: 6px;
+}
+
+.photo-project-select-control {
+  flex: 1 1 100%;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 6px 26px 6px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .project-inline-note {
   margin: 4px 0 0;
   color: #475569;
@@ -1266,10 +1287,89 @@ select:focus {
 }
 
 .upload-box {
-  padding: 12px;
-  border: 1px solid #dbeafe;
-  border-radius: 12px;
+  display: grid;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 9px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.photo-upload-action-row input[type="file"] {
+  flex: 1 1 170px;
+  width: auto;
+  min-width: 0;
+  min-height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.photo-upload-action-row input[type="file"]:focus {
+  border: 0;
+  box-shadow: none;
+}
+
+.photo-upload-btn {
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #334155;
+  flex: 0 0 auto;
+  min-height: 26px;
+  padding: 4px 9px;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.photo-upload-btn:hover:not(:disabled) {
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+
+.photo-upload-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.photo-filter-row {
+  align-items: center;
+  gap: 0;
+  row-gap: 3px;
+  margin: 6px 0 8px;
+}
+
+.photo-filter-chip {
+  min-height: 24px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #334155;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.photo-filter-chip + .photo-filter-chip {
+  border-left: 1px solid #dbe3ef;
+}
+
+.photo-filter-chip:hover {
+  background: #f1f5f9;
+  color: #1d4ed8;
+}
+
+.photo-filter-chip.active {
   background: #eff6ff;
+  color: #1d4ed8;
+  box-shadow: inset 0 0 0 1px #bfdbfe;
 }
 
 .stats-line {

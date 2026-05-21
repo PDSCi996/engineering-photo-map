@@ -73,6 +73,7 @@ const projectMessage = ref('')
 const uploadMessage = ref('')
 
 const assets = ref([])
+const selectedPhotoProjectId = ref(null)
 const mapAssets = ref([])
 const mapAssetsMessage = ref('尚未加载地图点位。')
 const mapAssetsLoading = ref(false)
@@ -322,12 +323,49 @@ const sortedProjects = computed(() => {
   })
 })
 
+const photoProjectOptions = computed(() => {
+  const collator = new Intl.Collator('zh-CN', {
+    numeric: true,
+    sensitivity: 'base',
+  })
+
+  return [...projects.value].sort((left, right) => {
+    return collator.compare(left?.name || '', right?.name || '')
+  })
+})
+
 function projectPhotoCount(project) {
   return Number(project?.photo_count || 0)
 }
 
 function projectTaskCount(project) {
   return Number(project?.task_count || 0)
+}
+
+function photoProjectOptionLabel(project) {
+  const name = project?.name || `项目 ${project?.id || '-'}`
+  const code = project?.code || project?.project_code || ''
+  return code ? `${name}（${code}）` : name
+}
+
+const selectedPhotoProjectLabel = computed(() => {
+  const selectedId = Number(selectedPhotoProjectId.value)
+  const selectedProject = photoProjectOptions.value.find((project) => Number(project.id) === selectedId)
+  return selectedProject ? photoProjectOptionLabel(selectedProject) : '暂无项目，请先创建项目'
+})
+
+function syncSelectedPhotoProject() {
+  const projectIds = new Set(photoProjectOptions.value.map((project) => Number(project.id)))
+  const selectedId = Number(selectedPhotoProjectId.value)
+
+  if (selectedId && projectIds.has(selectedId)) {
+    selectedPhotoProjectId.value = selectedId
+    return selectedId
+  }
+
+  const fallbackId = photoProjectOptions.value[0]?.id ?? null
+  selectedPhotoProjectId.value = fallbackId
+  return fallbackId
 }
 
 function addProjectOperationLog(type, message) {
@@ -2859,6 +2897,8 @@ async function loadProjects() {
       const updatedCurrent = projects.value.find((item) => Number(item.id) === Number(currentProject.value.id))
       currentProject.value = updatedCurrent || projects.value[0] || null
     }
+
+    syncSelectedPhotoProject()
   } catch (error) {
     projectMessage.value = error.message
   }
@@ -2932,13 +2972,13 @@ async function setProjectSelected(project, checked) {
     projectMessage.value = `显示范围已更新：${nextSelectedIds.size} 个项目。`
   }
 
-  await loadAssets(null, { fit: false })
+  await loadMapAssets(null, { fit: false })
 }
 
 async function selectAllProjects() {
   selectedProjectIds.value = new Set(projects.value.map((project) => Number(project.id)))
   projectMessage.value = `已全选 ${selectedProjectIds.value.size} 个项目。`
-  await loadAssets(null, { fit: false })
+  await loadMapAssets(null, { fit: false })
 }
 
 async function clearProjectSelection() {
@@ -2946,7 +2986,7 @@ async function clearProjectSelection() {
   const clearedHighlight = clearHighlightIfProjectHidden(nextSelectedIds)
   selectedProjectIds.value = nextSelectedIds
   projectMessage.value = clearedHighlight ? '已取消所有项目显示，并已清除高亮。' : '已取消所有项目显示。'
-  await loadAssets(null, { fit: false })
+  await loadMapAssets(null, { fit: false })
 }
 
 async function invertProjectSelection() {
@@ -2965,7 +3005,7 @@ async function invertProjectSelection() {
   projectMessage.value = clearedHighlight
     ? `已反选项目，当前显示 ${nextSelectedIds.size} 个项目，并已清除高亮。`
     : `已反选项目，当前显示 ${nextSelectedIds.size} 个项目。`
-  await loadAssets(null, { fit: false })
+  await loadMapAssets(null, { fit: false })
 }
 
 function resetProjectForm() {
@@ -3042,6 +3082,7 @@ async function createProject() {
       currentProject.value = found
       selectedProjectIds.value = new Set([...selectedProjectIds.value, Number(found.id)])
       await loadAssets()
+      await loadMapAssets(null, { fit: false })
     }
   } catch (error) {
     projectCreateMessage.value = error.message
@@ -3164,6 +3205,7 @@ async function deleteProject(project) {
     addProjectOperationLog('删除项目到回收站', `删除项目到回收站：${project.name}`)
     await loadProjectTrash()
     await loadAssets()
+    await loadMapAssets(null, { fit: false })
     await refreshAllTaskData()
   } catch (error) {
     projectMessage.value = error.message
@@ -3203,6 +3245,7 @@ async function restoreProject(project) {
     projectMessage.value = `项目“${restored.name || project.name}”已从回收站恢复。`
     addProjectOperationLog('从回收站恢复项目', `从回收站恢复项目：${restored.name || project.name}`)
     await loadAssets()
+    await loadMapAssets(null, { fit: false })
     await refreshAllTaskData()
   } catch (error) {
     projectMessage.value = error.message
@@ -3242,6 +3285,7 @@ async function hardDeleteProject(project) {
     projectMessage.value = `项目“${project.name}”已彻底删除数据库记录，照片文件未被物理删除。`
     addProjectOperationLog('从回收站彻底删除项目', `从回收站彻底删除项目：${project.name}`)
     await loadAssets()
+    await loadMapAssets(null, { fit: false })
     await refreshAllTaskData()
   } catch (error) {
     projectMessage.value = error.message
@@ -3264,7 +3308,7 @@ async function setCurrentProject(project) {
 
   if (!isCurrentProject && projectId && !selectedProjectIds.value.has(projectId)) {
     selectedProjectIds.value = new Set([...selectedProjectIds.value, projectId])
-    await loadAssets(null, { fit: false })
+    await loadMapAssets(null, { fit: false })
   }
 
   refreshMarkerStyles()
@@ -3289,25 +3333,36 @@ async function fetchAssetsForProject(projectId) {
     : []
 }
 
-async function loadAssets(projectId = null, options = {}) {
-  const projectIds = selectedProjectIdList.value
-  const shouldFit = options.fit !== false
+async function loadAssets(projectId = null) {
+  const targetProjectId = Number(projectId || selectedPhotoProjectId.value)
 
-  if (projectIds.length === 0) {
+  if (!targetProjectId) {
     assets.value = []
-    await loadMapAssets(null, { fit: false })
-    uploadMessage.value = '当前未选择任何项目，请在“项目”标签页勾选需要显示的项目。'
+    uploadMessage.value = photoProjectOptions.value.length > 0
+      ? '请先选择项目。'
+      : '暂无项目，请先创建项目。'
     return
   }
 
   try {
-    const results = await Promise.all(projectIds.map((id) => fetchAssetsForProject(id)))
-    assets.value = results.flat()
-    uploadMessage.value = `已加载 ${assets.value.length} 张照片记录，显示范围：${projectIds.length} 个项目。`
-    await loadMapAssets(projectId, { fit: shouldFit })
+    assets.value = await fetchAssetsForProject(targetProjectId)
+    uploadMessage.value = `已加载 ${assets.value.length} 张照片记录。`
   } catch (error) {
     uploadMessage.value = error.message
   }
+}
+
+async function refreshPhotoAssets() {
+  if (!selectedPhotoProjectId.value) {
+    uploadMessage.value = '请先选择项目。'
+    return
+  }
+
+  await loadAssets(selectedPhotoProjectId.value)
+}
+
+async function handlePhotoProjectChange() {
+  await loadAssets(selectedPhotoProjectId.value)
 }
 
 function handleFileChange(event) {
@@ -3363,8 +3418,10 @@ function extractTaskIds(data) {
 }
 
 async function uploadPhotos() {
-  if (!currentProject.value?.id) {
-    uploadMessage.value = '请先选择一个项目后再上传照片。'
+  const uploadProjectId = Number(selectedPhotoProjectId.value)
+
+  if (!uploadProjectId) {
+    uploadMessage.value = '请先选择上传项目。'
     return
   }
 
@@ -3385,7 +3442,7 @@ async function uploadPhotos() {
       formData.append('file', file)
     }
 
-    const response = await fetch(`${API_BASE}/api/projects/${currentProject.value.id}/assets/upload`, {
+    const response = await fetch(`${API_BASE}/api/projects/${uploadProjectId}/assets/upload`, {
       method: 'POST',
       body: formData,
     })
@@ -3406,8 +3463,9 @@ async function uploadPhotos() {
 
     uploadMessage.value = `上传完成：成功 ${data.created ?? data.count ?? uploadCount} 张。后台 worker 处理完成后，列表会自动更新。`
 
-    await loadAssets(currentProject.value.id)
+    await loadAssets(uploadProjectId)
     await loadProjects()
+    await loadMapAssets(null, { fit: false })
     await refreshAllTaskData()
     startSmartPolling('上传完成，已自动启动任务状态智能轮询。')
 
@@ -4096,6 +4154,8 @@ onMounted(async () => {
   handleWindowResize()
   initMap()
   await loadProjects()
+  await loadAssets()
+  await loadMapAssets(null, { fit: false })
   await loadProjectTrash()
   await refreshAllTaskData()
 
@@ -4484,67 +4544,51 @@ onBeforeUnmount(() => {
 
           <template v-else-if="activeSidebarTab === 'photos'">
             <div class="card">
-              <h2>照片上传与列表</h2>
+              <div class="upload-box photo-upload-panel">
+                <div class="photo-upload-project-row">
+                  <select
+                    v-model="selectedPhotoProjectId"
+                    class="photo-project-select-control"
+                    :disabled="photoProjectOptions.length === 0"
+                    :title="selectedPhotoProjectLabel"
+                    @change="handlePhotoProjectChange"
+                  >
+                    <option v-if="photoProjectOptions.length === 0" :value="null">暂无项目，请先创建项目</option>
+                    <option v-for="project in photoProjectOptions" :key="project.id" :value="project.id" :title="photoProjectOptionLabel(project)">
+                      {{ photoProjectOptionLabel(project) }}
+                    </option>
+                  </select>
+                </div>
 
-              <div v-if="currentProject" class="current-upload-box">
-                当前上传到：
-                <strong>{{ currentProject.name }}</strong>
-                （项目 ID：{{ currentProject.id }}）
-                <p v-if="currentProjectHidden" class="project-inline-note">
-                  当前项目未勾选显示，上传仍会归属到该项目；照片列表和地图按勾选项目显示。
-                </p>
-              </div>
-
-              <div v-else class="empty-box">
-                请先在“项目”标签选择一个项目，然后再上传照片。
-              </div>
-
-              <div class="upload-box">
-                <input ref="fileInputRef" type="file" multiple accept="image/*" @change="handleFileChange" />
-
-                <div class="button-row">
-                  <button class="primary-btn" :disabled="uploading" @click="uploadPhotos">
+                <div class="photo-upload-action-row">
+                  <input ref="fileInputRef" type="file" multiple accept="image/*" @change="handleFileChange" />
+                  <button class="photo-upload-btn" :disabled="uploading || !selectedPhotoProjectId" @click="uploadPhotos">
                     {{ uploading ? '上传中……' : '上传照片' }}
-                  </button>
-
-                  <button class="secondary-btn" @click="currentProject?.id && loadAssets(currentProject.id)">
-                    刷新照片列表
                   </button>
                 </div>
               </div>
 
-              <div class="message-box">{{ uploadMessage }}</div>
-
-              <h3>当前项目照片记录</h3>
-
-              <p class="stats-line">
-                共 {{ assetStats.total }} 张，
-                有 GPS {{ assetStats.gps }} 张，
-                无 GPS {{ assetStats.noGps }} 张，
-                已处理 {{ assetStats.processed }} 张，
-                未处理 {{ assetStats.pending }} 张
-              </p>
-
-              <div class="filter-row">
-                <button :class="assetFilter === 'all' ? 'active-filter' : 'filter-btn'" @click="setAssetFilter('all')">
+              <div class="filter-row photo-filter-row">
+                <button :class="assetFilter === 'all' ? 'photo-filter-chip active' : 'photo-filter-chip'" @click="setAssetFilter('all')">
                   全部 {{ assetStats.total }}
                 </button>
-                <button :class="assetFilter === 'gps' ? 'active-filter' : 'filter-btn'" @click="setAssetFilter('gps')">
+                <button :class="assetFilter === 'gps' ? 'photo-filter-chip active' : 'photo-filter-chip'" @click="setAssetFilter('gps')">
                   有 GPS {{ assetStats.gps }}
                 </button>
-                <button :class="assetFilter === 'no_gps' ? 'active-filter' : 'filter-btn'" @click="setAssetFilter('no_gps')">
+                <button :class="assetFilter === 'no_gps' ? 'photo-filter-chip active' : 'photo-filter-chip'" @click="setAssetFilter('no_gps')">
                   无 GPS {{ assetStats.noGps }}
                 </button>
-                <button :class="assetFilter === 'processed' ? 'active-filter' : 'filter-btn'" @click="setAssetFilter('processed')">
+                <button :class="assetFilter === 'processed' ? 'photo-filter-chip active' : 'photo-filter-chip'" @click="setAssetFilter('processed')">
                   已处理 {{ assetStats.processed }}
                 </button>
-                <button :class="assetFilter === 'pending' ? 'active-filter' : 'filter-btn'" @click="setAssetFilter('pending')">
+                <button :class="assetFilter === 'pending' ? 'photo-filter-chip active' : 'photo-filter-chip'" @click="setAssetFilter('pending')">
                   未处理 {{ assetStats.pending }}
                 </button>
               </div>
 
-              <div v-if="selectedProjectCount === 0" class="empty-box">当前未选择任何项目，请在“项目”标签页勾选需要显示的项目。</div>
-              <div v-else-if="filteredAssets.length === 0" class="empty-box">暂无照片记录</div>
+              <div v-if="photoProjectOptions.length === 0" class="empty-box">暂无项目，请先创建项目。</div>
+              <div v-else-if="!selectedPhotoProjectId" class="empty-box">请先选择项目。</div>
+              <div v-else-if="filteredAssets.length === 0" class="empty-box">当前项目暂无照片。</div>
 
               <div
                 v-for="asset in filteredAssets"
@@ -4618,12 +4662,12 @@ onBeforeUnmount(() => {
             <div class="card">
               <h2>无 GPS 照片</h2>
               <p class="stats-line">
-                当前项目共 {{ assetStats.noGps }} 张无 GPS 照片。先选照片，再在地图上点击位置，确认后保存到数据库。
+                所选项目共 {{ assetStats.noGps }} 张无 GPS 照片。先选照片，再在地图上点击位置，确认后保存到数据库。
               </p>
 
               <div class="button-row">
                 <button class="primary-btn small-btn" @click="setSidebarTab('photos'); setAssetFilter('no_gps')">在照片页筛选无 GPS</button>
-                <button class="secondary-btn small-btn" @click="currentProject?.id && loadAssets(currentProject.id)">刷新照片</button>
+                <button class="secondary-btn small-btn" :disabled="!selectedPhotoProjectId" @click="refreshPhotoAssets">刷新照片</button>
               </div>
 
               <div v-if="manualGpsAsset" class="manual-gps-panel">
@@ -4668,8 +4712,9 @@ onBeforeUnmount(() => {
                 <div class="message-box">{{ manualGpsMessage }}</div>
               </div>
 
-              <div v-if="selectedProjectCount === 0" class="empty-box">当前未选择任何项目，请在“项目”标签页勾选需要显示的项目。</div>
-              <div v-else-if="noGpsAssets.length === 0" class="empty-box">显示范围内没有无 GPS 照片。</div>
+              <div v-if="photoProjectOptions.length === 0" class="empty-box">暂无项目，请先创建项目。</div>
+              <div v-else-if="!selectedPhotoProjectId" class="empty-box">请先在照片页选择项目。</div>
+              <div v-else-if="noGpsAssets.length === 0" class="empty-box">当前项目没有无 GPS 照片。</div>
 
               <div v-for="asset in noGpsAssets" :key="`nogps-${asset.id}`" class="sidebar-mini-photo">
                 <button class="sidebar-mini-thumb" @click="showPreview(asset)">
