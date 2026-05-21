@@ -10,6 +10,7 @@ from typing import Any, List
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy import delete as sqlalchemy_delete
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -219,16 +220,68 @@ def make_media_url(relative_path: str | None) -> str | None:
     return f"{MEDIA_URL_PREFIX}/{relative_path.lstrip('/')}"
 
 
-def check_project_exists(project_id: int, db: Session) -> Project:
+def check_project_exists(project_id: int, db: Session, *, include_deleted: bool = False) -> Project:
     project = db.get(Project, project_id)
 
-    if project is None:
+    if project is None or (project.deleted_at is not None and not include_deleted):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"项目不存在：{project_id}",
         )
 
     return project
+
+
+def _task_project_id_expr():
+    return TaskRecord.payload_json["project_id"].as_integer()
+
+
+def _project_count_maps(db: Session) -> tuple[dict[int, int], dict[int, int]]:
+    asset_rows = db.execute(
+        select(Asset.project_id, func.count(Asset.id)).group_by(Asset.project_id)
+    ).all()
+    photo_counts = {int(project_id): int(count) for project_id, count in asset_rows if project_id is not None}
+
+    task_project_id = _task_project_id_expr()
+    task_rows = db.execute(
+        select(task_project_id, func.count(TaskRecord.id))
+        .where(task_project_id.is_not(None))
+        .group_by(task_project_id)
+    ).all()
+    task_counts = {int(project_id): int(count) for project_id, count in task_rows if project_id is not None}
+
+    return photo_counts, task_counts
+
+
+def project_to_read(
+    project: Project,
+    *,
+    photo_count: int = 0,
+    task_count: int = 0,
+) -> dict[str, Any]:
+    return {
+        "id": project.id,
+        "name": project.name,
+        "code": project.code,
+        "description": project.description,
+        "created_at": project.created_at,
+        "updated_at": project.updated_at,
+        "deleted_at": project.deleted_at,
+        "photo_count": int(photo_count or 0),
+        "task_count": int(task_count or 0),
+    }
+
+
+def projects_to_read(projects: list[Project], db: Session) -> list[dict[str, Any]]:
+    photo_counts, task_counts = _project_count_maps(db)
+    return [
+        project_to_read(
+            project,
+            photo_count=photo_counts.get(project.id, 0),
+            task_count=task_counts.get(project.id, 0),
+        )
+        for project in projects
+    ]
 
 
 def _safe_datetime(value: Any) -> str:
@@ -369,10 +422,32 @@ def create_project(
 def list_projects(
     db: Session = Depends(get_db),
 ):
-    statement = select(Project).order_by(Project.created_at.desc())
+    statement = (
+        select(Project)
+        .where(Project.deleted_at.is_(None))
+        .order_by(Project.created_at.desc())
+    )
     projects = db.scalars(statement).all()
 
-    return projects
+    return projects_to_read(projects, db)
+
+
+@router.get(
+    "/trash",
+    response_model=List[ProjectRead],
+    summary="获取项目回收站列表",
+)
+def list_trashed_projects(
+    db: Session = Depends(get_db),
+):
+    statement = (
+        select(Project)
+        .where(Project.deleted_at.is_not(None))
+        .order_by(Project.deleted_at.desc())
+    )
+    projects = db.scalars(statement).all()
+
+    return projects_to_read(projects, db)
 
 
 @router.get(
@@ -385,7 +460,12 @@ def get_project(
     db: Session = Depends(get_db),
 ):
     project = check_project_exists(project_id, db)
-    return project
+    photo_counts, task_counts = _project_count_maps(db)
+    return project_to_read(
+        project,
+        photo_count=photo_counts.get(project.id, 0),
+        task_count=task_counts.get(project.id, 0),
+    )
 
 
 @router.patch(
@@ -414,39 +494,80 @@ def update_project(
     db.commit()
     db.refresh(project)
 
-    return project
+    photo_counts, task_counts = _project_count_maps(db)
+    return project_to_read(
+        project,
+        photo_count=photo_counts.get(project.id, 0),
+        task_count=task_counts.get(project.id, 0),
+    )
 
 
 @router.delete(
     "/{project_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="删除空项目",
+    response_model=ProjectRead,
+    summary="将项目移入回收站",
 )
 def delete_project(
     project_id: int,
     db: Session = Depends(get_db),
 ):
     project = check_project_exists(project_id, db)
+    project.deleted_at = datetime.utcnow()
+    project.updated_at = project.deleted_at
 
-    asset_count = db.scalar(
-        select(func.count(Asset.id)).where(Asset.project_id == project_id)
-    ) or 0
+    db.commit()
+    db.refresh(project)
 
-    task_count = db.scalar(
-        select(func.count(TaskRecord.id)).where(
-            TaskRecord.payload_json["project_id"].as_integer() == project_id
-        )
-    ) or 0
+    photo_counts, task_counts = _project_count_maps(db)
+    return project_to_read(
+        project,
+        photo_count=photo_counts.get(project.id, 0),
+        task_count=task_counts.get(project.id, 0),
+    )
 
-    if asset_count > 0 or task_count > 0:
+
+@router.post(
+    "/{project_id}/restore",
+    response_model=ProjectRead,
+    summary="从回收站恢复项目",
+)
+def restore_project(
+    project_id: int,
+    db: Session = Depends(get_db),
+):
+    project = check_project_exists(project_id, db, include_deleted=True)
+    project.deleted_at = None
+    project.updated_at = datetime.utcnow()
+
+    db.commit()
+    db.refresh(project)
+
+    photo_counts, task_counts = _project_count_maps(db)
+    return project_to_read(
+        project,
+        photo_count=photo_counts.get(project.id, 0),
+        task_count=task_counts.get(project.id, 0),
+    )
+
+
+@router.delete(
+    "/{project_id}/hard",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="彻底删除回收站项目数据库记录",
+)
+def hard_delete_project(
+    project_id: int,
+    db: Session = Depends(get_db),
+):
+    project = check_project_exists(project_id, db, include_deleted=True)
+
+    if project.deleted_at is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"项目下仍有关联数据，已禁止删除。照片 {asset_count} 条，任务 {task_count} 条。"
-                "为避免误删用户资料，请先确认并清理关联数据。"
-            ),
+            detail="项目尚未移入回收站，不能直接彻底删除。",
         )
 
+    db.execute(sqlalchemy_delete(TaskRecord).where(_task_project_id_expr() == project_id))
     db.delete(project)
     db.commit()
 

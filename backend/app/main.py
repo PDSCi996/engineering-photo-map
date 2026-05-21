@@ -197,11 +197,24 @@ def ensure_v031_asset_gps_columns() -> None:
         print(f"[V0.3.1] GPS 字段回填失败，但不影响 API 启动：{exc}")
 
 
+def ensure_v052_project_trash_columns() -> None:
+    """V0.5.2: add a soft-delete marker for project recycle-bin support."""
+    statements = [
+        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP",
+        "CREATE INDEX IF NOT EXISTS ix_projects_deleted_at ON projects (deleted_at)",
+    ]
+
+    with engine.begin() as conn:
+        for statement in statements:
+            conn.execute(text(statement))
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     wait_for_database()
     Base.metadata.create_all(bind=engine)
     ensure_v031_asset_gps_columns()
+    ensure_v052_project_trash_columns()
 
 
 def _safe_json(data: Any) -> Any:
@@ -446,6 +459,7 @@ def init_db():
     wait_for_database()
     Base.metadata.create_all(bind=engine)
     ensure_v031_asset_gps_columns()
+    ensure_v052_project_trash_columns()
 
     inspector = inspect(engine)
     tables = inspector.get_table_names()

@@ -52,6 +52,9 @@ class ProjectRead(BaseModel):
     description: str | None = None
     created_at: datetime
     updated_at: datetime
+    deleted_at: datetime | None = None
+    photo_count: int = 0
+    task_count: int = 0
 
 
 class AssetRead(BaseModel):

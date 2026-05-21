@@ -99,7 +99,7 @@ def make_safe_filename(original_filename: str) -> str:
 def check_project_exists(project_id: int, db: Session) -> Project:
     project = db.get(Project, project_id)
 
-    if project is None:
+    if project is None or project.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"项目不存在：{project_id}",

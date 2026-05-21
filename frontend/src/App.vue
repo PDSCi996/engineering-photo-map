@@ -60,6 +60,10 @@ const editingProjectForm = ref({
 })
 const projectEditSaving = ref(false)
 const projectDeleteRunning = ref(false)
+const projectTrash = ref([])
+const projectTrashOpen = ref(false)
+const projectTrashLoading = ref(false)
+const projectTrashActionRunning = ref(false)
 
 const projectMessage = ref('')
 const uploadMessage = ref('')
@@ -304,12 +308,24 @@ const sortedProjects = computed(() => {
         return collator.compare(left?.name || '', right?.name || '')
       case 'name_desc':
         return collator.compare(right?.name || '', left?.name || '')
+      case 'photo_desc':
+        return projectPhotoCount(right) - projectPhotoCount(left)
+      case 'photo_asc':
+        return projectPhotoCount(left) - projectPhotoCount(right)
       case 'created_desc':
       default:
         return createdTime(right) - createdTime(left)
     }
   })
 })
+
+function projectPhotoCount(project) {
+  return Number(project?.photo_count || 0)
+}
+
+function projectTaskCount(project) {
+  return Number(project?.task_count || 0)
+}
 
 const assetStats = computed(() => {
   const total = assets.value.length
@@ -2695,6 +2711,33 @@ async function loadProjects() {
   }
 }
 
+async function loadProjectTrash() {
+  projectTrashLoading.value = true
+
+  try {
+    const response = await fetch(`${API_BASE}/api/projects/trash`)
+
+    if (!response.ok) {
+      throw new Error(`读取项目回收站失败：HTTP ${response.status}`)
+    }
+
+    const data = await response.json()
+    projectTrash.value = Array.isArray(data) ? data : []
+  } catch (error) {
+    projectMessage.value = error.message
+  } finally {
+    projectTrashLoading.value = false
+  }
+}
+
+async function toggleProjectTrash() {
+  projectTrashOpen.value = !projectTrashOpen.value
+
+  if (projectTrashOpen.value) {
+    await loadProjectTrash()
+  }
+}
+
 function isProjectSelected(project) {
   return selectedProjectIds.value.has(Number(project?.id))
 }
@@ -2896,48 +2939,32 @@ async function saveProjectEdit(project) {
   }
 }
 
-async function countProjectAssets(projectId) {
-  const response = await fetch(`${API_BASE}/api/projects/${projectId}/assets`)
-
-  if (!response.ok) {
-    throw new Error(`读取项目照片数量失败：HTTP ${response.status}`)
-  }
-
-  const data = await response.json()
-  return Array.isArray(data) ? data.length : 0
-}
-
 async function deleteProject(project) {
   if (!project?.id || projectDeleteRunning.value) {
+    return
+  }
+
+  const photoCount = projectPhotoCount(project)
+  const taskCount = projectTaskCount(project)
+  const confirmed = window.confirm(
+    `确定要将项目“${project.name}”移入回收站吗？\n\n该项目下共有 ${photoCount} 张照片、${taskCount} 个任务。\n移入回收站后，普通项目列表、地图和照片列表将不再显示该项目。\n照片文件不会被物理删除，可在回收站中恢复。`
+  )
+
+  if (!confirmed) {
+    projectMessage.value = '已取消移入回收站。'
     return
   }
 
   projectDeleteRunning.value = true
 
   try {
-    const assetCount = await countProjectAssets(project.id)
-
-    if (assetCount > 0) {
-      projectMessage.value = `项目“${project.name}”下已有 ${assetCount} 张照片。为避免误删原始资料，当前版本禁止删除有关联照片的项目。`
-      return
-    }
-
-    const confirmed = window.confirm(
-      `确定要删除项目“${project.name}”吗？\n\n删除后该项目将不再出现在项目列表中。\n当前检测到该项目下没有照片记录；系统不会物理删除 originals、uploads、thumbnails、previews 中的照片文件。\n\n请确认该项目下没有仍需保留的照片、点位、任务等关联数据。`
-    )
-
-    if (!confirmed) {
-      projectMessage.value = '已取消删除项目。'
-      return
-    }
-
     const response = await fetch(`${API_BASE}/api/projects/${project.id}`, {
       method: 'DELETE',
     })
 
     if (!response.ok) {
       const text = await response.text()
-      throw new Error(`删除项目失败：HTTP ${response.status} ${text}`)
+      throw new Error(`移入回收站失败：HTTP ${response.status} ${text}`)
     }
 
     selectedProjectIds.value = new Set(
@@ -2951,20 +2978,97 @@ async function deleteProject(project) {
       currentProject.value = projects.value[0] || null
       if (currentProject.value?.id) {
         selectedProjectIds.value = new Set([...selectedProjectIds.value, Number(currentProject.value.id)])
-        projectMessage.value = `项目“${project.name}”已删除，已自动切换当前项目为“${currentProject.value.name}”。`
+        projectMessage.value = `项目“${project.name}”已移入回收站，已自动切换当前上传项目为“${currentProject.value.name}”。`
       } else {
-        projectMessage.value = `项目“${project.name}”已删除。当前没有项目，请重新创建或选择项目。`
+        projectMessage.value = `项目“${project.name}”已移入回收站。当前没有可用项目，请重新创建或从回收站恢复项目。`
       }
     } else {
-      projectMessage.value = `项目“${project.name}”已删除。`
+      projectMessage.value = `项目“${project.name}”已移入回收站。`
     }
 
+    await loadProjectTrash()
     await loadAssets()
     await refreshAllTaskData()
   } catch (error) {
     projectMessage.value = error.message
   } finally {
     projectDeleteRunning.value = false
+  }
+}
+
+async function restoreProject(project) {
+  if (!project?.id || projectTrashActionRunning.value) {
+    return
+  }
+
+  projectTrashActionRunning.value = true
+
+  try {
+    const response = await fetch(`${API_BASE}/api/projects/${project.id}/restore`, {
+      method: 'POST',
+    })
+
+    if (!response.ok) {
+      const text = await response.text()
+      throw new Error(`恢复项目失败：HTTP ${response.status} ${text}`)
+    }
+
+    const restoredProject = await response.json()
+    await loadProjects()
+    await loadProjectTrash()
+
+    const restored = projects.value.find((item) => Number(item.id) === Number(restoredProject.id)) || restoredProject
+    selectedProjectIds.value = new Set([...selectedProjectIds.value, Number(restored.id)])
+
+    if (!currentProject.value?.id) {
+      currentProject.value = restored
+    }
+
+    projectMessage.value = `项目“${restored.name || project.name}”已从回收站恢复。`
+    await loadAssets()
+    await refreshAllTaskData()
+  } catch (error) {
+    projectMessage.value = error.message
+  } finally {
+    projectTrashActionRunning.value = false
+  }
+}
+
+async function hardDeleteProject(project) {
+  if (!project?.id || projectTrashActionRunning.value) {
+    return
+  }
+
+  const confirmed = window.confirm(
+    `确定要彻底删除项目“${project.name}”吗？\n\n此操作会删除数据库中的项目记录及关联记录，无法从回收站恢复。\n本版本不会物理删除照片文件，但项目与照片的关联记录将被删除。\n请确认你已经备份重要资料。`
+  )
+
+  if (!confirmed) {
+    projectMessage.value = '已取消彻底删除。'
+    return
+  }
+
+  projectTrashActionRunning.value = true
+
+  try {
+    const response = await fetch(`${API_BASE}/api/projects/${project.id}/hard`, {
+      method: 'DELETE',
+    })
+
+    if (!response.ok) {
+      const text = await response.text()
+      throw new Error(`彻底删除项目失败：HTTP ${response.status} ${text}`)
+    }
+
+    await loadProjects()
+    await loadProjectTrash()
+    projectMessage.value = `项目“${project.name}”已彻底删除数据库记录，照片文件未被物理删除。`
+    await loadAssets()
+    await refreshAllTaskData()
+  } catch (error) {
+    projectMessage.value = error.message
+  } finally {
+    projectTrashActionRunning.value = false
   }
 }
 
@@ -3117,6 +3221,7 @@ async function uploadPhotos() {
     uploadMessage.value = `上传完成：成功 ${data.created ?? data.count ?? uploadCount} 张。后台 worker 处理完成后，列表会自动更新。`
 
     await loadAssets(currentProject.value.id)
+    await loadProjects()
     await refreshAllTaskData()
     startSmartPolling('上传完成，已自动启动任务状态智能轮询。')
 
@@ -3809,6 +3914,7 @@ onMounted(async () => {
   handleWindowResize()
   initMap()
   await loadProjects()
+  await loadProjectTrash()
   await refreshAllTaskData()
 
   if (activeTaskCount.value > 0) {
@@ -4030,12 +4136,50 @@ onBeforeUnmount(() => {
                       <option value="created_asc">创建时间：旧到新</option>
                       <option value="name_asc">项目名称：升序</option>
                       <option value="name_desc">项目名称：降序</option>
+                      <option value="photo_desc">照片数量：多到少</option>
+                      <option value="photo_asc">照片数量：少到多</option>
                     </select>
                   </label>
+                  <button
+                    type="button"
+                    class="project-trash-toggle"
+                    title="打开项目回收站：查看、恢复或彻底删除已移入回收站的项目。"
+                    @click="toggleProjectTrash"
+                  >
+                    回收站 {{ projectTrash.length }}
+                  </button>
                 </div>
                 <p v-if="currentProjectHidden" class="project-inline-note">
                   当前项目已从显示范围隐藏；上传照片、新建点位和后台任务仍会归属到该项目。
                 </p>
+              </div>
+
+              <div v-if="projectTrashOpen" class="project-trash-panel">
+                <div class="project-trash-header">
+                  <strong>项目回收站</strong>
+                  <button
+                    type="button"
+                    class="project-refresh-btn project-trash-refresh"
+                    title="刷新回收站项目列表"
+                    @click="loadProjectTrash"
+                  >
+                    ⟳
+                  </button>
+                </div>
+                <div v-if="projectTrashLoading" class="empty-box">正在读取回收站……</div>
+                <div v-else-if="projectTrash.length === 0" class="empty-box">回收站为空</div>
+                <div v-else class="project-trash-list">
+                  <article v-for="trashProject in projectTrash" :key="trashProject.id" class="project-trash-item">
+                    <strong>{{ trashProject.name }}</strong>
+                    <p>编号：{{ trashProject.code || trashProject.project_code || '-' }}</p>
+                    <p>删除时间：{{ formatDate(trashProject.deleted_at) }}</p>
+                    <p>照片：{{ projectPhotoCount(trashProject) }} 张；任务：{{ projectTaskCount(trashProject) }} 个</p>
+                    <div class="project-card-actions">
+                      <button class="light-btn small-btn" :disabled="projectTrashActionRunning" @click="restoreProject(trashProject)">恢复</button>
+                      <button class="danger-btn small-btn" :disabled="projectTrashActionRunning" @click="hardDeleteProject(trashProject)">彻底删除</button>
+                    </div>
+                  </article>
+                </div>
               </div>
 
               <div class="project-selection-toolbar">
@@ -4053,7 +4197,10 @@ onBeforeUnmount(() => {
                 v-for="project in sortedProjects"
                 :key="project.id"
                 class="project-item"
-                :class="{ 'project-item-selected': isProjectSelected(project) }"
+                :class="{
+                  'project-item-selected': isProjectSelected(project),
+                  'project-item-current': Number(project.id) === Number(currentProject?.id),
+                }"
               >
                 <label class="project-select-line">
                   <input
@@ -4088,6 +4235,8 @@ onBeforeUnmount(() => {
                 <template v-else>
                   <div class="project-card-main">
                     <p>编号：{{ project.code || project.project_code || '-' }}</p>
+                    <p>照片：{{ projectPhotoCount(project) }} 张</p>
+                    <p>任务：{{ projectTaskCount(project) }} 个</p>
                     <p>创建时间：{{ formatDate(project.created_at) }}</p>
                     <p v-if="project.description">说明：{{ project.description }}</p>
                   </div>
@@ -4102,8 +4251,8 @@ onBeforeUnmount(() => {
                     <button class="secondary-btn small-btn" title="编辑项目名称、编号和说明" @click="startEditProject(project)">
                       编辑
                     </button>
-                    <button class="danger-btn small-btn" :disabled="projectDeleteRunning" title="删除项目" @click="deleteProject(project)">
-                      删除
+                    <button class="danger-btn small-btn" :disabled="projectDeleteRunning" title="移入回收站" @click="deleteProject(project)">
+                      移入回收站
                     </button>
                   </div>
                 </template>

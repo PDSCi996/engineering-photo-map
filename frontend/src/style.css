@@ -970,6 +970,75 @@ select:focus {
   font-size: 11px;
 }
 
+.project-trash-toggle {
+  min-height: 27px;
+  padding: 4px 8px;
+  border: 1px solid #d8e1ee;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.project-trash-toggle:hover {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.project-trash-panel {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 9px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.project-trash-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #0f172a;
+  font-size: 13px;
+}
+
+.project-trash-refresh {
+  width: 26px;
+  height: 26px;
+  font-size: 14px;
+  box-shadow: none;
+}
+
+.project-trash-list {
+  display: grid;
+  gap: 8px;
+}
+
+.project-trash-item {
+  padding: 9px;
+  border: 1px solid #e2e8f0;
+  border-left: 4px solid #94a3b8;
+  border-radius: 9px;
+  background: #f8fafc;
+}
+
+.project-trash-item strong {
+  color: #0f172a;
+  font-size: 13px;
+}
+
+.project-trash-item p {
+  margin: 3px 0;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .project-dialog-backdrop {
   position: absolute;
   inset: 0;
@@ -1059,14 +1128,21 @@ select:focus {
   margin: 10px 0;
   padding: 10px;
   border: 1px solid #e2e8f0;
+  border-left: 4px solid #e2e8f0;
   border-radius: 10px;
   background: #f8fafc;
 }
 
 .project-item-selected {
   border-color: #bfdbfe;
+  border-left-color: #2563eb;
   background: #f8fbff;
-  box-shadow: inset 3px 0 0 #60a5fa;
+}
+
+.project-item-current {
+  border-color: #e2e8f0;
+  border-left-color: #ef4444;
+  background: #ffffff;
 }
 
 .project-select-line {
