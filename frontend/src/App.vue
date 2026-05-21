@@ -40,12 +40,22 @@ let mapClickReady = false
 
 const projects = ref([])
 const currentProject = ref(null)
+const selectedProjectIds = ref(new Set())
+const projectSelectionInitialized = ref(false)
 
 const projectForm = ref({
   name: '',
   code: '',
   description: '',
 })
+const editingProjectId = ref(null)
+const editingProjectForm = ref({
+  name: '',
+  code: '',
+  description: '',
+})
+const projectEditSaving = ref(false)
+const projectDeleteRunning = ref(false)
 
 const projectMessage = ref('')
 const uploadMessage = ref('')
@@ -255,6 +265,19 @@ const currentProjectName = computed(() => {
 
 const currentProjectId = computed(() => {
   return currentProject.value?.id || null
+})
+
+const selectedProjectIdList = computed(() => {
+  const existingIds = new Set(projects.value.map((project) => Number(project.id)))
+  return Array.from(selectedProjectIds.value)
+    .map((id) => Number(id))
+    .filter((id) => existingIds.has(id))
+})
+
+const selectedProjectCount = computed(() => selectedProjectIdList.value.length)
+
+const currentProjectHidden = computed(() => {
+  return Boolean(currentProject.value?.id && !selectedProjectIds.value.has(Number(currentProject.value.id)))
 })
 
 const assetStats = computed(() => {
@@ -775,10 +798,30 @@ function updateMapMarkers(shouldFit = false) {
   refreshMapSize()
 }
 
-async function loadMapAssets(projectId, options = {}) {
-  if (!projectId) {
+async function fetchMapAssetsForProject(projectId) {
+  const response = await fetch(`${API_BASE}/api/projects/${projectId}/map-assets`)
+
+  if (!response.ok) {
+    const text = await response.text()
+    throw new Error(`HTTP ${response.status} ${text}`)
+  }
+
+  const data = await response.json()
+  return Array.isArray(data)
+    ? data.map((item) => ({
+        ...item,
+        display_project_id: projectId,
+        display_project_name: projects.value.find((project) => Number(project.id) === Number(projectId))?.name || '',
+      }))
+    : []
+}
+
+async function loadMapAssets(projectId = null, options = {}) {
+  const projectIds = selectedProjectIdList.value
+
+  if (projectIds.length === 0) {
     mapAssets.value = []
-    mapAssetsMessage.value = '尚未选择项目。'
+    mapAssetsMessage.value = '当前未选择任何项目，请在“项目”标签页勾选需要显示的项目。'
     updateMapMarkers(false)
     return
   }
@@ -786,17 +829,10 @@ async function loadMapAssets(projectId, options = {}) {
   mapAssetsLoading.value = true
 
   try {
-    const response = await fetch(`${API_BASE}/api/projects/${projectId}/map-assets`)
-
-    if (!response.ok) {
-      const text = await response.text()
-      throw new Error(`HTTP ${response.status} ${text}`)
-    }
-
-    const data = await response.json()
-    mapAssets.value = Array.isArray(data) ? data : []
+    const results = await Promise.all(projectIds.map((id) => fetchMapAssetsForProject(id)))
+    mapAssets.value = results.flat()
     const validCount = mapAssets.value.filter((item) => isValidMapAsset(item)).length
-    mapAssetsMessage.value = `地图点位已加载：${validCount} 个有效 GPS 点位，地图会按当前缩放自动聚合。`
+    mapAssetsMessage.value = `地图点位已加载：${validCount} 个有效 GPS 点位，显示范围：${projectIds.length} 个项目。`
 
     await nextTick()
     updateMapMarkers(options.fit === true)
@@ -2597,14 +2633,93 @@ async function loadProjects() {
     const data = await response.json()
     projects.value = Array.isArray(data) ? data : []
 
+    const existingIds = new Set(projects.value.map((project) => Number(project.id)))
+    const previousSelectedIds = selectedProjectIds.value
+    const nextSelectedIds = new Set(
+      Array.from(previousSelectedIds)
+        .map((id) => Number(id))
+        .filter((id) => existingIds.has(id))
+    )
+
+    if (!projectSelectionInitialized.value && projects.value.length > 0) {
+      for (const project of projects.value) {
+        nextSelectedIds.add(Number(project.id))
+      }
+    }
+
+    projectSelectionInitialized.value = true
+    selectedProjectIds.value = nextSelectedIds
     projectMessage.value = `已加载 ${projects.value.length} 个项目。`
 
     if (!currentProject.value && projects.value.length > 0) {
       currentProject.value = projects.value[0]
     }
+
+    if (currentProject.value?.id) {
+      const updatedCurrent = projects.value.find((item) => Number(item.id) === Number(currentProject.value.id))
+      currentProject.value = updatedCurrent || projects.value[0] || null
+    }
   } catch (error) {
     projectMessage.value = error.message
   }
+}
+
+function isProjectSelected(project) {
+  return selectedProjectIds.value.has(Number(project?.id))
+}
+
+async function setProjectSelected(project, checked) {
+  const projectId = Number(project?.id)
+
+  if (!projectId) {
+    return
+  }
+
+  const nextSelectedIds = new Set(selectedProjectIds.value)
+
+  if (checked) {
+    nextSelectedIds.add(projectId)
+  } else {
+    nextSelectedIds.delete(projectId)
+  }
+
+  selectedProjectIds.value = nextSelectedIds
+
+  if (!checked && Number(currentProject.value?.id) === projectId) {
+    projectMessage.value = `当前项目“${project.name}”已隐藏，上传和新建数据仍归属该项目。`
+  } else {
+    projectMessage.value = `显示范围已更新：${nextSelectedIds.size} 个项目。`
+  }
+
+  await loadAssets()
+}
+
+async function selectAllProjects() {
+  selectedProjectIds.value = new Set(projects.value.map((project) => Number(project.id)))
+  projectMessage.value = `已全选 ${selectedProjectIds.value.size} 个项目。`
+  await loadAssets()
+}
+
+async function clearProjectSelection() {
+  selectedProjectIds.value = new Set()
+  projectMessage.value = '已取消所有项目显示。当前上传项目不受影响。'
+  await loadAssets()
+}
+
+async function invertProjectSelection() {
+  const nextSelectedIds = new Set()
+  const selectedIds = selectedProjectIds.value
+
+  for (const project of projects.value) {
+    const projectId = Number(project.id)
+    if (!selectedIds.has(projectId)) {
+      nextSelectedIds.add(projectId)
+    }
+  }
+
+  selectedProjectIds.value = nextSelectedIds
+  projectMessage.value = `已反选项目，当前显示 ${nextSelectedIds.size} 个项目。`
+  await loadAssets()
 }
 
 async function createProject() {
@@ -2653,9 +2768,146 @@ async function createProject() {
 
     if (found) {
       currentProject.value = found
+      selectedProjectIds.value = new Set([...selectedProjectIds.value, Number(found.id)])
+      await loadAssets()
     }
   } catch (error) {
     projectMessage.value = error.message
+  }
+}
+
+function startEditProject(project) {
+  editingProjectId.value = project.id
+  editingProjectForm.value = {
+    name: project.name || '',
+    code: project.code || project.project_code || '',
+    description: project.description || '',
+  }
+  projectMessage.value = `正在编辑项目：${project.name}`
+}
+
+function cancelEditProject() {
+  editingProjectId.value = null
+  editingProjectForm.value = {
+    name: '',
+    code: '',
+    description: '',
+  }
+}
+
+async function saveProjectEdit(project) {
+  const name = editingProjectForm.value.name.trim()
+
+  if (!name) {
+    projectMessage.value = '项目名称不能为空。'
+    return
+  }
+
+  projectEditSaving.value = true
+
+  try {
+    const response = await fetch(`${API_BASE}/api/projects/${project.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name,
+        code: editingProjectForm.value.code.trim(),
+        description: editingProjectForm.value.description.trim(),
+      }),
+    })
+
+    if (!response.ok) {
+      const text = await response.text()
+      throw new Error(`保存项目失败：HTTP ${response.status} ${text}`)
+    }
+
+    const updatedProject = await response.json()
+    await loadProjects()
+
+    if (Number(currentProject.value?.id) === Number(project.id)) {
+      currentProject.value = projects.value.find((item) => Number(item.id) === Number(project.id)) || updatedProject
+    }
+
+    cancelEditProject()
+    projectMessage.value = `项目已保存：${updatedProject.name || name}`
+  } catch (error) {
+    projectMessage.value = error.message
+  } finally {
+    projectEditSaving.value = false
+  }
+}
+
+async function countProjectAssets(projectId) {
+  const response = await fetch(`${API_BASE}/api/projects/${projectId}/assets`)
+
+  if (!response.ok) {
+    throw new Error(`读取项目照片数量失败：HTTP ${response.status}`)
+  }
+
+  const data = await response.json()
+  return Array.isArray(data) ? data.length : 0
+}
+
+async function deleteProject(project) {
+  if (!project?.id || projectDeleteRunning.value) {
+    return
+  }
+
+  projectDeleteRunning.value = true
+
+  try {
+    const assetCount = await countProjectAssets(project.id)
+
+    if (assetCount > 0) {
+      projectMessage.value = `项目“${project.name}”下已有 ${assetCount} 张照片。为避免误删原始资料，当前版本禁止删除有关联照片的项目。`
+      return
+    }
+
+    const confirmed = window.confirm(
+      `确定要删除项目“${project.name}”吗？\n\n删除后该项目将不再出现在项目列表中。\n当前检测到该项目下没有照片记录；系统不会物理删除 originals、uploads、thumbnails、previews 中的照片文件。\n\n请确认该项目下没有仍需保留的照片、点位、任务等关联数据。`
+    )
+
+    if (!confirmed) {
+      projectMessage.value = '已取消删除项目。'
+      return
+    }
+
+    const response = await fetch(`${API_BASE}/api/projects/${project.id}`, {
+      method: 'DELETE',
+    })
+
+    if (!response.ok) {
+      const text = await response.text()
+      throw new Error(`删除项目失败：HTTP ${response.status} ${text}`)
+    }
+
+    selectedProjectIds.value = new Set(
+      Array.from(selectedProjectIds.value).filter((id) => Number(id) !== Number(project.id))
+    )
+
+    const deletedCurrentProject = Number(currentProject.value?.id) === Number(project.id)
+    await loadProjects()
+
+    if (deletedCurrentProject) {
+      currentProject.value = projects.value[0] || null
+      if (currentProject.value?.id) {
+        selectedProjectIds.value = new Set([...selectedProjectIds.value, Number(currentProject.value.id)])
+        projectMessage.value = `项目“${project.name}”已删除，已自动切换当前项目为“${currentProject.value.name}”。`
+      } else {
+        projectMessage.value = `项目“${project.name}”已删除。当前没有项目，请重新创建或选择项目。`
+      }
+    } else {
+      projectMessage.value = `项目“${project.name}”已删除。`
+    }
+
+    await loadAssets()
+    await refreshAllTaskData()
+  } catch (error) {
+    projectMessage.value = error.message
+  } finally {
+    projectDeleteRunning.value = false
   }
 }
 
@@ -2674,23 +2926,37 @@ async function setCurrentProject(project) {
   await refreshAllTaskData()
 }
 
-async function loadAssets(projectId) {
-  if (!projectId) {
+async function fetchAssetsForProject(projectId) {
+  const response = await fetch(`${API_BASE}/api/projects/${projectId}/assets`)
+
+  if (!response.ok) {
+    throw new Error(`读取照片列表失败：HTTP ${response.status}`)
+  }
+
+  const data = await response.json()
+  return Array.isArray(data)
+    ? data.map((item) => ({
+        ...item,
+        display_project_id: projectId,
+        display_project_name: projects.value.find((project) => Number(project.id) === Number(projectId))?.name || '',
+      }))
+    : []
+}
+
+async function loadAssets(projectId = null) {
+  const projectIds = selectedProjectIdList.value
+
+  if (projectIds.length === 0) {
     assets.value = []
     await loadMapAssets(null)
+    uploadMessage.value = '当前未选择任何项目，请在“项目”标签页勾选需要显示的项目。'
     return
   }
 
   try {
-    const response = await fetch(`${API_BASE}/api/projects/${projectId}/assets`)
-
-    if (!response.ok) {
-      throw new Error(`读取照片列表失败：HTTP ${response.status}`)
-    }
-
-    const data = await response.json()
-    assets.value = Array.isArray(data) ? data : []
-    uploadMessage.value = `已加载 ${assets.value.length} 张照片记录。`
+    const results = await Promise.all(projectIds.map((id) => fetchAssetsForProject(id)))
+    assets.value = results.flat()
+    uploadMessage.value = `已加载 ${assets.value.length} 张照片记录，显示范围：${projectIds.length} 个项目。`
     await loadMapAssets(projectId, { fit: true })
   } catch (error) {
     uploadMessage.value = error.message
@@ -3645,8 +3911,14 @@ onBeforeUnmount(() => {
         <div class="sidebar-tab-content">
           <template v-if="activeSidebarTab === 'project'">
             <div class="card">
-              <h2>项目管理</h2>
-
+              <div class="current-upload-box">
+                <strong>当前上传项目：</strong>
+                <span v-if="currentProject">{{ currentProject.name }}（ID：{{ currentProject.id }}）</span>
+                <span v-else>尚未选择项目</span>
+                <p v-if="currentProjectHidden" class="project-inline-note">
+                  当前项目已从显示范围隐藏；上传照片、新建点位和后台任务仍会归属到该项目。
+                </p>
+              </div>
               <div class="form-group">
                 <label>项目名称</label>
                 <input v-model="projectForm.name" type="text" placeholder="例如：新华路道路维修工程" />
@@ -3670,22 +3942,76 @@ onBeforeUnmount(() => {
               <div class="message-box">{{ projectMessage }}</div>
 
               <h3>项目列表</h3>
+              <div class="project-selection-toolbar">
+                <span>显示范围：{{ selectedProjectCount }} / {{ projects.length }}</span>
+                <button type="button" class="light-btn small-btn" @click="selectAllProjects">全选</button>
+                <button type="button" class="light-btn small-btn" @click="clearProjectSelection">全不选</button>
+                <button type="button" class="light-btn small-btn" @click="invertProjectSelection">反选</button>
+              </div>
 
               <div v-if="projects.length === 0" class="empty-box">暂无项目</div>
+              <div v-else-if="selectedProjectCount === 0" class="empty-box">
+                当前未选择任何项目，请勾选需要在地图、照片和点位列表中显示的项目。
+              </div>
 
-              <div v-for="project in projects" :key="project.id" class="project-item">
-                <div>
-                  <h4>{{ project.name }}</h4>
-                  <p>编号：{{ project.code || project.project_code || '-' }}</p>
-                  <p>创建时间：{{ formatDate(project.created_at) }}</p>
+              <div
+                v-for="project in projects"
+                :key="project.id"
+                class="project-item"
+                :class="{ 'project-item-selected': isProjectSelected(project) }"
+              >
+                <label class="project-select-line">
+                  <input
+                    type="checkbox"
+                    :checked="isProjectSelected(project)"
+                    @change="setProjectSelected(project, $event.target.checked)"
+                  />
+                  <span>{{ project.name }}</span>
+                </label>
+
+                <div v-if="editingProjectId === project.id" class="project-edit-form">
+                  <label>
+                    项目名称
+                    <input v-model="editingProjectForm.name" type="text" />
+                  </label>
+                  <label>
+                    项目编号
+                    <input v-model="editingProjectForm.code" type="text" />
+                  </label>
+                  <label>
+                    项目说明
+                    <textarea v-model="editingProjectForm.description"></textarea>
+                  </label>
+                  <div class="project-card-actions">
+                    <button class="primary-btn small-btn" :disabled="projectEditSaving" @click="saveProjectEdit(project)">
+                      {{ projectEditSaving ? '保存中…' : '保存' }}
+                    </button>
+                    <button class="secondary-btn small-btn" :disabled="projectEditSaving" @click="cancelEditProject">取消</button>
+                  </div>
                 </div>
 
-                <button
-                  :class="project.id === currentProject?.id ? 'disabled-btn' : 'primary-btn'"
-                  @click="setCurrentProject(project)"
-                >
-                  {{ project.id === currentProject?.id ? '当前项目' : '设为当前项目' }}
-                </button>
+                <template v-else>
+                  <div class="project-card-main">
+                    <p>编号：{{ project.code || project.project_code || '-' }}</p>
+                    <p>创建时间：{{ formatDate(project.created_at) }}</p>
+                    <p v-if="project.description">说明：{{ project.description }}</p>
+                  </div>
+
+                  <div class="project-card-actions">
+                    <button
+                      :class="project.id === currentProject?.id ? 'disabled-btn small-btn' : 'primary-btn small-btn'"
+                      @click="setCurrentProject(project)"
+                    >
+                      {{ project.id === currentProject?.id ? '当前项目' : '设为当前项目' }}
+                    </button>
+                    <button class="secondary-btn small-btn" title="编辑项目名称、编号和说明" @click="startEditProject(project)">
+                      编辑
+                    </button>
+                    <button class="danger-btn small-btn" :disabled="projectDeleteRunning" title="删除项目" @click="deleteProject(project)">
+                      删除
+                    </button>
+                  </div>
+                </template>
               </div>
             </div>
           </template>
@@ -3698,6 +4024,9 @@ onBeforeUnmount(() => {
                 当前上传到：
                 <strong>{{ currentProject.name }}</strong>
                 （项目 ID：{{ currentProject.id }}）
+                <p v-if="currentProjectHidden" class="project-inline-note">
+                  当前项目未勾选显示，上传仍会归属到该项目；照片列表和地图按勾选项目显示。
+                </p>
               </div>
 
               <div v-else class="empty-box">
@@ -3748,7 +4077,8 @@ onBeforeUnmount(() => {
                 </button>
               </div>
 
-              <div v-if="filteredAssets.length === 0" class="empty-box">暂无照片记录</div>
+              <div v-if="selectedProjectCount === 0" class="empty-box">当前未选择任何项目，请在“项目”标签页勾选需要显示的项目。</div>
+              <div v-else-if="filteredAssets.length === 0" class="empty-box">暂无照片记录</div>
 
               <div
                 v-for="asset in filteredAssets"
@@ -3872,8 +4202,8 @@ onBeforeUnmount(() => {
                 <div class="message-box">{{ manualGpsMessage }}</div>
               </div>
 
-              <div v-if="!currentProject" class="empty-box">请先在“项目”标签选择当前项目。</div>
-              <div v-else-if="noGpsAssets.length === 0" class="empty-box">当前项目没有无 GPS 照片。</div>
+              <div v-if="selectedProjectCount === 0" class="empty-box">当前未选择任何项目，请在“项目”标签页勾选需要显示的项目。</div>
+              <div v-else-if="noGpsAssets.length === 0" class="empty-box">显示范围内没有无 GPS 照片。</div>
 
               <div v-for="asset in noGpsAssets" :key="`nogps-${asset.id}`" class="sidebar-mini-photo">
                 <button class="sidebar-mini-thumb" @click="showPreview(asset)">
@@ -3918,7 +4248,7 @@ onBeforeUnmount(() => {
               <div class="message-box">{{ mapAssetsMessage }}</div>
 
               <div class="button-row">
-                <button class="primary-btn small-btn" :disabled="mapAssetsLoading || !currentProjectId" @click="currentProjectId && loadMapAssets(currentProjectId, { fit: true })">
+                <button class="primary-btn small-btn" :disabled="mapAssetsLoading || selectedProjectCount === 0" @click="loadMapAssets(null, { fit: true })">
                   {{ mapAssetsLoading ? '刷新中……' : '刷新并缩放到点位' }}
                 </button>
                 <button class="light-btn small-btn" :disabled="gpsAssets.length === 0" @click="setSidebarTab('photos'); setAssetFilter('gps')">查看 GPS 照片</button>
@@ -4254,7 +4584,7 @@ onBeforeUnmount(() => {
               <button aria-label="放大" data-tooltip="放大" @click="zoomMapIn">＋</button>
               <button aria-label="缩小" data-tooltip="缩小" @click="zoomMapOut">－</button>
               <button aria-label="我的位置" data-tooltip="我的位置" @click="locateCurrentPosition">⌖</button>
-              <button aria-label="刷新点位" data-tooltip="刷新点位" :disabled="mapAssetsLoading || !currentProjectId" @click="currentProjectId && loadMapAssets(currentProjectId, { fit: true })">
+              <button aria-label="刷新点位" data-tooltip="刷新点位" :disabled="mapAssetsLoading || selectedProjectCount === 0" @click="loadMapAssets(null, { fit: true })">
                 {{ mapAssetsLoading ? '…' : '↻' }}
               </button>
               <button aria-label="图层" data-tooltip="图层" @click="toggleMapPanel('layers')">▰</button>

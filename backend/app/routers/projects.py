@@ -10,12 +10,12 @@ from typing import Any, List
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Asset, Project
-from app.schemas import AssetGpsUpdate, MapAssetRead, ProjectCreate, ProjectRead
+from app.models import Asset, Project, TaskRecord
+from app.schemas import AssetGpsUpdate, MapAssetRead, ProjectCreate, ProjectRead, ProjectUpdate
 
 
 router = APIRouter(
@@ -386,6 +386,71 @@ def get_project(
 ):
     project = check_project_exists(project_id, db)
     return project
+
+
+@router.patch(
+    "/{project_id}",
+    response_model=ProjectRead,
+    summary="更新项目",
+)
+def update_project(
+    project_id: int,
+    project_in: ProjectUpdate,
+    db: Session = Depends(get_db),
+):
+    project = check_project_exists(project_id, db)
+
+    if project_in.name is not None:
+        project.name = project_in.name.strip()
+
+    if project_in.code is not None:
+        project.code = project_in.code.strip() or None
+
+    if project_in.description is not None:
+        project.description = project_in.description.strip() or None
+
+    project.updated_at = datetime.utcnow()
+
+    db.commit()
+    db.refresh(project)
+
+    return project
+
+
+@router.delete(
+    "/{project_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="删除空项目",
+)
+def delete_project(
+    project_id: int,
+    db: Session = Depends(get_db),
+):
+    project = check_project_exists(project_id, db)
+
+    asset_count = db.scalar(
+        select(func.count(Asset.id)).where(Asset.project_id == project_id)
+    ) or 0
+
+    task_count = db.scalar(
+        select(func.count(TaskRecord.id)).where(
+            TaskRecord.payload_json["project_id"].as_integer() == project_id
+        )
+    ) or 0
+
+    if asset_count > 0 or task_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"项目下仍有关联数据，已禁止删除。照片 {asset_count} 条，任务 {task_count} 条。"
+                "为避免误删用户资料，请先确认并清理关联数据。"
+            ),
+        )
+
+    db.delete(project)
+    db.commit()
+
+    return None
 
 
 @router.get(
