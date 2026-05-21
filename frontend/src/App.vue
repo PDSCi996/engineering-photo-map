@@ -48,6 +48,10 @@ const projectForm = ref({
   code: '',
   description: '',
 })
+const projectCreateDialogOpen = ref(false)
+const projectCreating = ref(false)
+const projectCreateMessage = ref('')
+const projectSortMode = ref('created_desc')
 const editingProjectId = ref(null)
 const editingProjectForm = ref({
   name: '',
@@ -278,6 +282,33 @@ const selectedProjectCount = computed(() => selectedProjectIdList.value.length)
 
 const currentProjectHidden = computed(() => {
   return Boolean(currentProject.value?.id && !selectedProjectIds.value.has(Number(currentProject.value.id)))
+})
+
+const currentUploadProjectLabel = computed(() => currentProject.value?.name || '未选择')
+
+const sortedProjects = computed(() => {
+  const collator = new Intl.Collator('zh-CN', {
+    numeric: true,
+    sensitivity: 'base',
+  })
+  const createdTime = (project) => {
+    const timestamp = new Date(project?.created_at || 0).getTime()
+    return Number.isFinite(timestamp) ? timestamp : 0
+  }
+
+  return [...projects.value].sort((left, right) => {
+    switch (projectSortMode.value) {
+      case 'created_asc':
+        return createdTime(left) - createdTime(right)
+      case 'name_asc':
+        return collator.compare(left?.name || '', right?.name || '')
+      case 'name_desc':
+        return collator.compare(right?.name || '', left?.name || '')
+      case 'created_desc':
+      default:
+        return createdTime(right) - createdTime(left)
+    }
+  })
 })
 
 const assetStats = computed(() => {
@@ -2722,13 +2753,40 @@ async function invertProjectSelection() {
   await loadAssets()
 }
 
+function resetProjectForm() {
+  projectForm.value = {
+    name: '',
+    code: '',
+    description: '',
+  }
+}
+
+function openCreateProjectDialog() {
+  resetProjectForm()
+  projectCreateMessage.value = ''
+  projectCreateDialogOpen.value = true
+}
+
+function closeCreateProjectDialog() {
+  if (projectCreating.value) {
+    return
+  }
+
+  projectCreateDialogOpen.value = false
+  projectCreateMessage.value = ''
+  resetProjectForm()
+}
+
 async function createProject() {
   const name = projectForm.value.name.trim()
 
   if (!name) {
-    projectMessage.value = '请先填写项目名称。'
+    projectCreateMessage.value = '请先填写项目名称。'
     return
   }
+
+  projectCreating.value = true
+  projectCreateMessage.value = ''
 
   try {
     const payload = {
@@ -2753,11 +2811,8 @@ async function createProject() {
 
     const data = await response.json()
 
-    projectForm.value = {
-      name: '',
-      code: '',
-      description: '',
-    }
+    resetProjectForm()
+    projectCreateDialogOpen.value = false
 
     projectMessage.value = `项目创建成功：${data.name || name}`
 
@@ -2772,7 +2827,9 @@ async function createProject() {
       await loadAssets()
     }
   } catch (error) {
-    projectMessage.value = error.message
+    projectCreateMessage.value = error.message
+  } finally {
+    projectCreating.value = false
   }
 }
 
@@ -3910,40 +3967,78 @@ onBeforeUnmount(() => {
 
         <div class="sidebar-tab-content">
           <template v-if="activeSidebarTab === 'project'">
-            <div class="card">
-              <div class="current-upload-box">
-                <strong>当前上传项目：</strong>
-                <span v-if="currentProject">{{ currentProject.name }}（ID：{{ currentProject.id }}）</span>
-                <span v-else>尚未选择项目</span>
+            <div class="card project-card-shell">
+              <div class="project-page-actions">
+                <button class="primary-btn project-create-btn" type="button" @click="openCreateProjectDialog">＋ 创建项目</button>
+                <button
+                  class="project-refresh-btn"
+                  type="button"
+                  title="刷新项目列表：从数据库重新读取项目名称、编号、说明和统计信息。"
+                  aria-label="刷新项目列表：从数据库重新读取项目名称、编号、说明和统计信息。"
+                  @click="loadProjects"
+                >
+                  ⟳
+                </button>
+              </div>
+
+              <div v-if="projectMessage" class="message-box">{{ projectMessage }}</div>
+
+              <div v-if="projectCreateDialogOpen" class="project-dialog-backdrop" @click.self="closeCreateProjectDialog">
+                <section class="project-dialog" role="dialog" aria-modal="true" aria-label="创建项目">
+                  <div class="project-dialog-header">
+                    <h3>创建项目</h3>
+                    <button type="button" class="project-dialog-close" aria-label="取消创建项目" @click="closeCreateProjectDialog">×</button>
+                  </div>
+
+                  <div class="form-group">
+                    <label>项目名称</label>
+                    <input v-model="projectForm.name" type="text" placeholder="例如：新华路道路维修工程" />
+                  </div>
+
+                  <div class="form-group">
+                    <label>项目编号</label>
+                    <input v-model="projectForm.code" type="text" placeholder="例如：XHL-2026-001" />
+                  </div>
+
+                  <div class="form-group">
+                    <label>项目说明 / 备注</label>
+                    <textarea v-model="projectForm.description" placeholder="可填写项目说明，也可以暂时不填"></textarea>
+                  </div>
+
+                  <div v-if="projectCreateMessage" class="project-dialog-message">{{ projectCreateMessage }}</div>
+
+                  <div class="project-dialog-actions">
+                    <button class="secondary-btn small-btn" type="button" :disabled="projectCreating" @click="closeCreateProjectDialog">取消</button>
+                    <button class="primary-btn small-btn" type="button" :disabled="projectCreating" @click="createProject">
+                      {{ projectCreating ? '创建中…' : '创建' }}
+                    </button>
+                  </div>
+                </section>
+              </div>
+
+              <div class="project-list-header">
+                <div class="project-list-title-row">
+                  <h3>项目列表</h3>
+                  <span class="project-upload-chip">当前上传：{{ currentUploadProjectLabel }}</span>
+                </div>
+                <div class="project-list-meta-row">
+                  <span class="project-scope-chip">显示范围：{{ selectedProjectCount }} / {{ projects.length }}</span>
+                  <label class="project-sort-control">
+                    <span>排序</span>
+                    <select v-model="projectSortMode">
+                      <option value="created_desc">创建时间：新到旧</option>
+                      <option value="created_asc">创建时间：旧到新</option>
+                      <option value="name_asc">项目名称：升序</option>
+                      <option value="name_desc">项目名称：降序</option>
+                    </select>
+                  </label>
+                </div>
                 <p v-if="currentProjectHidden" class="project-inline-note">
                   当前项目已从显示范围隐藏；上传照片、新建点位和后台任务仍会归属到该项目。
                 </p>
               </div>
-              <div class="form-group">
-                <label>项目名称</label>
-                <input v-model="projectForm.name" type="text" placeholder="例如：新华路道路维修工程" />
-              </div>
 
-              <div class="form-group">
-                <label>项目编号</label>
-                <input v-model="projectForm.code" type="text" placeholder="例如：XHL-2026-001" />
-              </div>
-
-              <div class="form-group">
-                <label>项目说明</label>
-                <textarea v-model="projectForm.description" placeholder="可填写项目说明，也可以暂时不填"></textarea>
-              </div>
-
-              <div class="button-row">
-                <button class="primary-btn" @click="createProject">创建项目</button>
-                <button class="secondary-btn" @click="loadProjects">刷新项目列表</button>
-              </div>
-
-              <div class="message-box">{{ projectMessage }}</div>
-
-              <h3>项目列表</h3>
               <div class="project-selection-toolbar">
-                <span>显示范围：{{ selectedProjectCount }} / {{ projects.length }}</span>
                 <button type="button" class="light-btn small-btn" @click="selectAllProjects">全选</button>
                 <button type="button" class="light-btn small-btn" @click="clearProjectSelection">全不选</button>
                 <button type="button" class="light-btn small-btn" @click="invertProjectSelection">反选</button>
@@ -3955,7 +4050,7 @@ onBeforeUnmount(() => {
               </div>
 
               <div
-                v-for="project in projects"
+                v-for="project in sortedProjects"
                 :key="project.id"
                 class="project-item"
                 :class="{ 'project-item-selected': isProjectSelected(project) }"
