@@ -43,6 +43,7 @@ const currentProject = ref(null)
 const selectedProjectIds = ref(new Set())
 const projectSelectionInitialized = ref(false)
 const currentProjectInitialized = ref(false)
+const highlightedProjectFlashId = ref(null)
 
 const projectForm = ref({
   name: '',
@@ -97,7 +98,7 @@ const sidebarResizing = ref(false)
 let sidebarResizeFrame = null
 const activeSidebarTab = ref('project')
 const sidebarTabs = [
-  { key: 'project', name: '项目', tooltip: '项目管理：创建、切换和管理工程项目，照片、点位和任务都会归属到当前项目。' },
+  { key: 'project', name: '项目', tooltip: '项目管理：创建、筛选和高亮查看工程项目，控制地图、照片和点位的显示范围。' },
   { key: 'photos', name: '照片', tooltip: '照片管理：上传、查看和处理工程照片，读取拍摄时间、GPS 和缩略图信息。' },
   { key: 'noGps', name: '无GPS', tooltip: '无GPS照片：集中查看没有定位信息的照片，后续可手动补充或修正位置。' },
   { key: 'points', name: '点位', tooltip: '点位管理：查看、定位和维护地图上的照片点位，用于工程位置核对和展示。' },
@@ -291,7 +292,6 @@ const currentProjectHidden = computed(() => {
   return Boolean(currentProject.value?.id && !selectedProjectIds.value.has(Number(currentProject.value.id)))
 })
 
-const currentUploadProjectLabel = computed(() => currentProject.value?.name || '未选择')
 
 const sortedProjects = computed(() => {
   const collator = new Intl.Collator('zh-CN', {
@@ -966,6 +966,34 @@ async function zoomToProjectPoints(project) {
   } catch (error) {
     projectMessage.value = `定位项目点位失败：${error.message}`
   }
+}
+
+async function scrollToHighlightedProject() {
+  const projectId = Number(currentProject.value?.id)
+
+  if (!projectId) {
+    projectMessage.value = '当前没有高亮项目。'
+    return
+  }
+
+  await nextTick()
+  const element = document.querySelector(`[data-project-id="${projectId}"]`)
+
+  if (!element) {
+    projectMessage.value = '未找到高亮项目卡片。'
+    return
+  }
+
+  element.scrollIntoView({
+    behavior: 'smooth',
+    block: 'center',
+  })
+  highlightedProjectFlashId.value = projectId
+  window.setTimeout(() => {
+    if (Number(highlightedProjectFlashId.value) === projectId) {
+      highlightedProjectFlashId.value = null
+    }
+  }, 1400)
 }
 
 async function fetchMapAssetsForProject(projectId) {
@@ -2867,6 +2895,19 @@ function isProjectSelected(project) {
   return selectedProjectIds.value.has(Number(project?.id))
 }
 
+function clearHighlightIfProjectHidden(nextSelectedIds) {
+  const highlightedId = Number(currentProject.value?.id)
+
+  if (highlightedId && !nextSelectedIds.has(highlightedId)) {
+    currentProject.value = null
+    highlightedProjectFlashId.value = null
+    refreshMarkerStyles()
+    return true
+  }
+
+  return false
+}
+
 async function setProjectSelected(project, checked) {
   const projectId = Number(project?.id)
 
@@ -2882,27 +2923,30 @@ async function setProjectSelected(project, checked) {
     nextSelectedIds.delete(projectId)
   }
 
+  const clearedHighlight = clearHighlightIfProjectHidden(nextSelectedIds)
   selectedProjectIds.value = nextSelectedIds
 
-  if (!checked && Number(currentProject.value?.id) === projectId) {
-    projectMessage.value = `当前项目“${project.name}”已隐藏，上传和新建数据仍归属该项目。`
+  if (clearedHighlight) {
+    projectMessage.value = `项目“${project.name}”已取消显示，并已清除高亮。`
   } else {
     projectMessage.value = `显示范围已更新：${nextSelectedIds.size} 个项目。`
   }
 
-  await loadAssets()
+  await loadAssets(null, { fit: false })
 }
 
 async function selectAllProjects() {
   selectedProjectIds.value = new Set(projects.value.map((project) => Number(project.id)))
   projectMessage.value = `已全选 ${selectedProjectIds.value.size} 个项目。`
-  await loadAssets()
+  await loadAssets(null, { fit: false })
 }
 
 async function clearProjectSelection() {
-  selectedProjectIds.value = new Set()
-  projectMessage.value = '已取消所有项目显示。当前上传项目不受影响。'
-  await loadAssets()
+  const nextSelectedIds = new Set()
+  const clearedHighlight = clearHighlightIfProjectHidden(nextSelectedIds)
+  selectedProjectIds.value = nextSelectedIds
+  projectMessage.value = clearedHighlight ? '已取消所有项目显示，并已清除高亮。' : '已取消所有项目显示。'
+  await loadAssets(null, { fit: false })
 }
 
 async function invertProjectSelection() {
@@ -2916,9 +2960,12 @@ async function invertProjectSelection() {
     }
   }
 
+  const clearedHighlight = clearHighlightIfProjectHidden(nextSelectedIds)
   selectedProjectIds.value = nextSelectedIds
-  projectMessage.value = `已反选项目，当前显示 ${nextSelectedIds.size} 个项目。`
-  await loadAssets()
+  projectMessage.value = clearedHighlight
+    ? `已反选项目，当前显示 ${nextSelectedIds.size} 个项目，并已清除高亮。`
+    : `已反选项目，当前显示 ${nextSelectedIds.size} 个项目。`
+  await loadAssets(null, { fit: false })
 }
 
 function resetProjectForm() {
@@ -3106,7 +3153,7 @@ async function deleteProject(project) {
       currentProject.value = projects.value[0] || null
       if (currentProject.value?.id) {
         selectedProjectIds.value = new Set([...selectedProjectIds.value, Number(currentProject.value.id)])
-        projectMessage.value = `项目“${project.name}”已移入回收站，已自动切换当前上传项目为“${currentProject.value.name}”。`
+        projectMessage.value = `项目“${project.name}”已移入回收站，已自动切换高亮项目为“${currentProject.value.name}”。`
       } else {
         projectMessage.value = `项目“${project.name}”已移入回收站。当前没有可用项目，请重新创建或从回收站恢复项目。`
       }
@@ -3205,6 +3252,7 @@ async function hardDeleteProject(project) {
 
 async function setCurrentProject(project) {
   const isCurrentProject = Number(currentProject.value?.id) === Number(project?.id)
+  const projectId = Number(project?.id)
   currentProject.value = isCurrentProject ? null : project
   uploadMessage.value = ''
   taskMessage.value = ''
@@ -3212,7 +3260,13 @@ async function setCurrentProject(project) {
   trackedTask.value = null
   trackedTaskId.value = null
   selectedAssetId.value = null
-  cancelManualGps(isCurrentProject ? '已取消当前项目，补点模式已退出。' : '已切换当前项目，补点模式已退出。')
+  cancelManualGps(isCurrentProject ? '已取消高亮项目，补点模式已退出。' : '已切换高亮项目，补点模式已退出。')
+
+  if (!isCurrentProject && projectId && !selectedProjectIds.value.has(projectId)) {
+    selectedProjectIds.value = new Set([...selectedProjectIds.value, projectId])
+    await loadAssets(null, { fit: false })
+  }
+
   refreshMarkerStyles()
 
   await refreshAllTaskData()
@@ -3235,12 +3289,13 @@ async function fetchAssetsForProject(projectId) {
     : []
 }
 
-async function loadAssets(projectId = null) {
+async function loadAssets(projectId = null, options = {}) {
   const projectIds = selectedProjectIdList.value
+  const shouldFit = options.fit !== false
 
   if (projectIds.length === 0) {
     assets.value = []
-    await loadMapAssets(null)
+    await loadMapAssets(null, { fit: false })
     uploadMessage.value = '当前未选择任何项目，请在“项目”标签页勾选需要显示的项目。'
     return
   }
@@ -3249,7 +3304,7 @@ async function loadAssets(projectId = null) {
     const results = await Promise.all(projectIds.map((id) => fetchAssetsForProject(id)))
     assets.value = results.flat()
     uploadMessage.value = `已加载 ${assets.value.length} 张照片记录，显示范围：${projectIds.length} 个项目。`
-    await loadMapAssets(projectId, { fit: true })
+    await loadMapAssets(projectId, { fit: shouldFit })
   } catch (error) {
     uploadMessage.value = error.message
   }
@@ -3309,7 +3364,7 @@ function extractTaskIds(data) {
 
 async function uploadPhotos() {
   if (!currentProject.value?.id) {
-    uploadMessage.value = '请先在项目页设置当前上传项目。'
+    uploadMessage.value = '请先选择一个项目后再上传照片。'
     return
   }
 
@@ -4258,10 +4313,6 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="project-list-header">
-                <div class="project-list-title-row">
-                  <h3>项目列表</h3>
-                  <span class="project-upload-chip">当前上传：{{ currentUploadProjectLabel }}</span>
-                </div>
                 <div class="project-list-control-box">
                   <div class="project-list-meta-row">
                     <span class="project-scope-chip">显示范围：{{ selectedProjectCount }} / {{ projects.length }}</span>
@@ -4306,7 +4357,7 @@ onBeforeUnmount(() => {
                     </button>
                   </div>
                   <p v-if="currentProjectHidden" class="project-inline-note">
-                    当前项目已从显示范围隐藏；上传照片、新建点位和后台任务仍会归属到该项目。
+                    高亮项目已不在显示范围内，请重新勾选或取消高亮。
                   </p>
                 </div>
               </div>
@@ -4343,6 +4394,15 @@ onBeforeUnmount(() => {
                 <button type="button" class="light-btn small-btn" @click="selectAllProjects">全选</button>
                 <button type="button" class="light-btn small-btn" @click="clearProjectSelection">全不选</button>
                 <button type="button" class="light-btn small-btn" @click="invertProjectSelection">反选</button>
+                <button
+                  type="button"
+                  class="light-btn small-btn project-highlight-locate-btn"
+                  :disabled="!currentProject?.id"
+                  title="滚动到当前高亮项目。"
+                  @click="scrollToHighlightedProject"
+                >
+                  定位高亮
+                </button>
               </div>
 
               <div v-if="projects.length === 0" class="empty-box">暂无项目</div>
@@ -4354,9 +4414,11 @@ onBeforeUnmount(() => {
                 v-for="project in sortedProjects"
                 :key="project.id"
                 class="project-item"
+                :data-project-id="project.id"
                 :class="{
                   'project-item-selected': isProjectSelected(project),
                   'project-item-current': Number(project.id) === Number(currentProject?.id),
+                  'project-item-flash': Number(project.id) === Number(highlightedProjectFlashId),
                 }"
               >
                 <label class="project-select-line">
@@ -4366,6 +4428,7 @@ onBeforeUnmount(() => {
                     @change="setProjectSelected(project, $event.target.checked)"
                   />
                   <span>{{ project.name }}</span>
+                  <em v-if="Number(project.id) === Number(currentProject?.id)" class="project-highlight-chip">高亮项目</em>
                 </label>
 
                 <div v-if="editingProjectId === project.id" class="project-edit-form">
@@ -4392,8 +4455,7 @@ onBeforeUnmount(() => {
                 <template v-else>
                   <div class="project-card-main">
                     <p>编号：{{ project.code || project.project_code || '-' }}</p>
-                    <p>照片：{{ projectPhotoCount(project) }} 张</p>
-                    <p>任务：{{ projectTaskCount(project) }} 个</p>
+                    <p>照片：{{ projectPhotoCount(project) }} 张 ｜ 任务：{{ projectTaskCount(project) }} 个</p>
                     <p>创建时间：{{ formatDate(project.created_at) }}</p>
                     <p v-if="project.description">说明：{{ project.description }}</p>
                   </div>
@@ -4403,7 +4465,7 @@ onBeforeUnmount(() => {
                       :class="project.id === currentProject?.id ? 'secondary-btn small-btn' : 'primary-btn small-btn'"
                       @click="setCurrentProject(project)"
                     >
-                      {{ project.id === currentProject?.id ? '取消当前项目' : '设为当前项目' }}
+                      {{ project.id === currentProject?.id ? '取消高亮' : '设为高亮' }}
                     </button>
                     <button class="secondary-btn small-btn" title="编辑项目名称、编号和说明" @click="startEditProject(project)">
                       编辑
