@@ -97,6 +97,19 @@ const remarkDialogPosition = ref(null)
 const remarkDialogDragging = ref(false)
 const assetRemarkDialogRef = ref(null)
 let remarkDialogDragState = null
+const assetDeleteDialogOpen = ref(false)
+const assetDeleteTarget = ref(null)
+const assetDeleteRunning = ref(false)
+const assetDeleteMessage = ref('')
+const assetTrash = ref([])
+const assetTrashOpen = ref(false)
+const assetTrashLoading = ref(false)
+const assetTrashActionRunning = ref(false)
+const assetTrashMessage = ref('')
+const assetPurgeDialogOpen = ref(false)
+const assetPurgeTarget = ref(null)
+const assetPurgeRunning = ref(false)
+const assetPurgeMessage = ref('')
 
 const manualGpsAsset = ref(null)
 const manualGpsDraft = ref(null)
@@ -985,6 +998,16 @@ function assetProjectName(item) {
     item?.project_name ||
     projects.value.find((project) => Number(project.id) === projectId)?.name ||
     '未知'
+  )
+}
+
+function assetTrashProjectName(item) {
+  const projectId = assetProjectId(item)
+  return (
+    item?.display_project_name ||
+    item?.project_name ||
+    projects.value.find((project) => Number(project.id) === projectId)?.name ||
+    '原项目不可用'
   )
 }
 
@@ -2927,6 +2950,228 @@ async function saveAssetRemark() {
   }
 }
 
+function removeAssetIdFromExpanded(assetId) {
+  const next = new Set(expandedAssetIds.value)
+  next.delete(assetId)
+  next.delete(String(assetId))
+  expandedAssetIds.value = next
+}
+
+function removeDeletedAssetLocally(assetId) {
+  const targetId = String(assetId)
+  const withoutTarget = (list) => (Array.isArray(list) ? list.filter((item) => String(item?.id) !== targetId) : [])
+
+  assets.value = withoutTarget(assets.value)
+  mapAssets.value = withoutTarget(mapAssets.value)
+  mapPointGroupAssets.value = withoutTarget(mapPointGroupAssets.value)
+
+  removeAssetIdFromExpanded(assetId)
+
+  if (String(selectedAssetId.value) === targetId) {
+    selectAsset(null)
+  }
+
+  if (previewAsset.value && String(previewAsset.value.id) === targetId) {
+    closePreview()
+  }
+
+  if (remarkAsset.value && String(remarkAsset.value.id) === targetId) {
+    closeAssetRemarkDialog(true)
+  }
+
+  if (manualGpsAsset.value && String(manualGpsAsset.value.id) === targetId) {
+    cancelManualGps('照片已删除到回收站，补点模式已退出。')
+  }
+
+  updateMapMarkers(false)
+}
+
+function openAssetDeleteDialog(asset) {
+  assetDeleteTarget.value = asset
+  assetDeleteMessage.value = ''
+  assetDeleteDialogOpen.value = true
+}
+
+function closeAssetDeleteDialog(force = false) {
+  if (assetDeleteRunning.value && !force) {
+    return
+  }
+
+  assetDeleteDialogOpen.value = false
+  assetDeleteTarget.value = null
+  assetDeleteMessage.value = ''
+}
+
+async function softDeleteAsset() {
+  if (!assetDeleteTarget.value?.id) {
+    return
+  }
+
+  const assetId = assetDeleteTarget.value.id
+  assetDeleteRunning.value = true
+  assetDeleteMessage.value = ''
+
+  try {
+    const response = await fetch(`${API_BASE}/api/assets/${assetId}`, {
+      method: 'DELETE',
+    })
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}))
+      throw new Error(errorData.detail || `删除照片失败：HTTP ${response.status}`)
+    }
+
+    removeDeletedAssetLocally(assetId)
+    closeAssetDeleteDialog(true)
+    uploadMessage.value = '照片已移入回收站，真实照片文件未被物理删除。'
+
+    await loadProjects()
+    await loadAssetTrash()
+    await loadMapAssets(null, { fit: false })
+  } catch (error) {
+    assetDeleteMessage.value = error.message || '删除照片失败。'
+  } finally {
+    assetDeleteRunning.value = false
+  }
+}
+
+function normalizeAssetProjectDisplay(item) {
+  const projectId = Number(item?.project_id)
+  const project = projects.value.find((candidate) => Number(candidate.id) === projectId)
+
+  return {
+    ...item,
+    display_project_id: projectId || item?.project_id,
+    display_project_name: item?.project_name || project?.name || '',
+  }
+}
+
+function removeAssetFromTrashLocally(assetId) {
+  const targetId = String(assetId)
+  assetTrash.value = assetTrash.value.filter((item) => String(item?.id) !== targetId)
+}
+
+async function loadAssetTrash() {
+  assetTrashLoading.value = true
+  assetTrashMessage.value = ''
+
+  try {
+    const response = await fetch(`${API_BASE}/api/assets/trash`)
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}))
+      throw new Error(errorData.detail || `读取照片回收站失败：HTTP ${response.status}`)
+    }
+
+    const data = await response.json()
+    assetTrash.value = Array.isArray(data)
+      ? data.map((item) => normalizeAssetProjectDisplay(item))
+      : []
+  } catch (error) {
+    assetTrashMessage.value = error.message || '读取照片回收站失败。'
+  } finally {
+    assetTrashLoading.value = false
+  }
+}
+
+async function openAssetTrashDialog() {
+  assetTrashOpen.value = true
+  await loadAssetTrash()
+}
+
+function closeAssetTrashDialog() {
+  if (assetTrashActionRunning.value) {
+    return
+  }
+
+  assetTrashOpen.value = false
+  assetTrashMessage.value = ''
+}
+
+async function restoreAssetFromTrash(asset) {
+  if (!asset?.id) {
+    return
+  }
+
+  assetTrashActionRunning.value = true
+  assetTrashMessage.value = ''
+
+  try {
+    const response = await fetch(`${API_BASE}/api/assets/${asset.id}/restore`, {
+      method: 'POST',
+    })
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}))
+      throw new Error(errorData.detail || `恢复照片失败：HTTP ${response.status}`)
+    }
+
+    const restoredAsset = normalizeAssetProjectDisplay(await response.json())
+    removeAssetFromTrashLocally(asset.id)
+    assetTrashMessage.value = '照片已恢复。'
+
+    await loadProjects()
+
+    const restoredProjectId = Number(restoredAsset.project_id || asset.project_id)
+    if (Number(selectedPhotoProjectId.value) === restoredProjectId) {
+      await loadAssets(restoredProjectId)
+    }
+
+    if (selectedProjectIds.value.has(restoredProjectId)) {
+      await loadMapAssets(null, { fit: false })
+    }
+  } catch (error) {
+    assetTrashMessage.value = error.message || '恢复照片失败。'
+  } finally {
+    assetTrashActionRunning.value = false
+  }
+}
+
+function openAssetPurgeDialog(asset) {
+  assetPurgeTarget.value = asset
+  assetPurgeMessage.value = ''
+  assetPurgeDialogOpen.value = true
+}
+
+function closeAssetPurgeDialog(force = false) {
+  if (assetPurgeRunning.value && !force) {
+    return
+  }
+
+  assetPurgeDialogOpen.value = false
+  assetPurgeTarget.value = null
+  assetPurgeMessage.value = ''
+}
+
+async function purgeAssetFromTrash() {
+  if (!assetPurgeTarget.value?.id) {
+    return
+  }
+
+  const assetId = assetPurgeTarget.value.id
+  assetPurgeRunning.value = true
+  assetPurgeMessage.value = ''
+
+  try {
+    const response = await fetch(`${API_BASE}/api/assets/${assetId}/purge`, {
+      method: 'DELETE',
+    })
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}))
+      throw new Error(errorData.detail || `彻底删除照片记录失败：HTTP ${response.status}`)
+    }
+
+    removeAssetFromTrashLocally(assetId)
+    closeAssetPurgeDialog(true)
+    assetTrashMessage.value = '照片数据库记录已彻底删除，真实照片文件未被物理删除。'
+  } catch (error) {
+    assetPurgeMessage.value = error.message || '彻底删除照片记录失败。'
+  } finally {
+    assetPurgeRunning.value = false
+  }
+}
+
 function showMapPointGroup(assetList) {
   mapPointGroupAssets.value = Array.isArray(assetList) ? assetList : []
 }
@@ -4611,6 +4856,7 @@ onMounted(async () => {
   await loadAssets()
   await loadMapAssets(null, { fit: false })
   await loadProjectTrash()
+  await loadAssetTrash()
   await refreshAllTaskData()
 
   if (activeTaskCount.value > 0) {
@@ -5052,6 +5298,9 @@ onBeforeUnmount(() => {
                     <option value="no_gps_first">GPS：无 GPS 优先</option>
                   </select>
                 </label>
+                <button class="photo-trash-toggle" type="button" @click="openAssetTrashDialog">
+                  回收站 {{ assetTrash.length }}
+                </button>
               </div>
 
               <div v-if="photoProjectOptions.length === 0" class="empty-box">暂无项目，请先创建项目。</div>
@@ -5086,6 +5335,7 @@ onBeforeUnmount(() => {
                     <button class="dark-btn small-btn" @click.stop="toggleAssetDetail(asset.id)">
                       {{ isAssetExpanded(asset.id) ? '收起' : '详情' }}
                     </button>
+                    <button class="danger-btn small-btn" title="删除照片到回收站" @click.stop="openAssetDeleteDialog(asset)">删除</button>
                   </div>
                 </div>
 
@@ -5913,6 +6163,101 @@ onBeforeUnmount(() => {
           <button class="dark-btn" @click="closeMapPointGroup">关闭</button>
         </div>
       </div>
+    </div>
+
+    <div v-if="assetDeleteDialogOpen" class="project-dialog-backdrop asset-delete-backdrop" @click.self="closeAssetDeleteDialog">
+      <section class="project-dialog asset-delete-dialog" role="dialog" aria-modal="true" aria-label="删除照片确认">
+        <div class="project-dialog-header">
+          <div>
+            <h3>删除照片</h3>
+            <p class="asset-delete-meta">{{ assetFilename(assetDeleteTarget) }}</p>
+          </div>
+          <button type="button" class="project-dialog-close" aria-label="取消删除照片" @click="closeAssetDeleteDialog">×</button>
+        </div>
+
+        <div class="asset-delete-warning">
+          <p>确定将这张照片移入回收站吗？</p>
+          <p>照片文件不会立即物理删除，后续可在照片回收站中恢复。</p>
+        </div>
+
+        <div v-if="assetDeleteMessage" class="project-dialog-message">{{ assetDeleteMessage }}</div>
+
+        <div class="project-dialog-actions">
+          <button class="secondary-btn small-btn" type="button" :disabled="assetDeleteRunning" @click="closeAssetDeleteDialog">取消</button>
+          <button class="danger-btn small-btn" type="button" :disabled="assetDeleteRunning" @click="softDeleteAsset">
+            {{ assetDeleteRunning ? '删除中...' : '删除' }}
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div v-if="assetTrashOpen" class="project-dialog-backdrop asset-trash-backdrop" @click.self="closeAssetTrashDialog">
+      <section class="project-dialog asset-trash-dialog" role="dialog" aria-modal="true" aria-label="照片回收站">
+        <div class="project-dialog-header">
+          <div>
+            <h3>照片回收站</h3>
+            <p class="asset-delete-meta">共 {{ assetTrash.length }} 张已删除照片</p>
+          </div>
+          <button type="button" class="project-dialog-close" aria-label="关闭照片回收站" @click="closeAssetTrashDialog">×</button>
+        </div>
+
+        <div v-if="assetTrashMessage" class="project-dialog-message">{{ assetTrashMessage }}</div>
+        <div v-if="assetTrashLoading" class="empty-box">正在加载照片回收站...</div>
+        <div v-else-if="assetTrash.length === 0" class="empty-box">暂无已删除照片。</div>
+        <div v-else class="asset-trash-list">
+          <article v-for="asset in assetTrash" :key="asset.id" class="asset-trash-item">
+            <button class="asset-trash-thumb" type="button" @click="showPreview(asset)">
+              <img v-if="assetThumbUrl(asset)" :src="assetThumbUrl(asset)" :alt="assetFilename(asset)" />
+              <span v-else>无图</span>
+            </button>
+
+            <div class="asset-trash-info">
+              <strong :title="assetFilename(asset)">{{ assetFilename(asset) }}</strong>
+              <p>项目：{{ assetTrashProjectName(asset) }}</p>
+              <p>拍摄：{{ formatDate(asset.shot_at) }}</p>
+              <p>删除：{{ formatDate(asset.deleted_at) }}</p>
+              <p>GPS：{{ gpsBriefText(asset) }}</p>
+              <p class="asset-trash-remark" :title="assetRemarkText(asset)">备注：{{ assetRemarkText(asset) }}</p>
+            </div>
+
+            <div class="asset-trash-actions">
+              <button class="light-btn small-btn" type="button" :disabled="assetTrashActionRunning" @click="restoreAssetFromTrash(asset)">恢复</button>
+              <button class="danger-btn small-btn" type="button" :disabled="assetTrashActionRunning" @click="openAssetPurgeDialog(asset)">彻底删除</button>
+            </div>
+          </article>
+        </div>
+
+        <div class="project-dialog-actions">
+          <button class="dark-btn small-btn" type="button" :disabled="assetTrashActionRunning" @click="closeAssetTrashDialog">关闭</button>
+        </div>
+      </section>
+    </div>
+
+    <div v-if="assetPurgeDialogOpen" class="project-dialog-backdrop asset-purge-backdrop" @click.self="closeAssetPurgeDialog">
+      <section class="project-dialog asset-purge-dialog" role="dialog" aria-modal="true" aria-label="彻底删除照片记录确认">
+        <div class="project-dialog-header">
+          <div>
+            <h3>彻底删除照片记录</h3>
+            <p class="asset-delete-meta">{{ assetFilename(assetPurgeTarget) }}</p>
+          </div>
+          <button type="button" class="project-dialog-close" aria-label="取消彻底删除照片记录" @click="closeAssetPurgeDialog">×</button>
+        </div>
+
+        <div class="asset-delete-warning">
+          <p>确定彻底删除这条照片记录吗？</p>
+          <p>本操作只删除数据库记录，不会物理删除硬盘上的照片文件。</p>
+          <p>彻底删除后，将不能再从系统回收站恢复。</p>
+        </div>
+
+        <div v-if="assetPurgeMessage" class="project-dialog-message">{{ assetPurgeMessage }}</div>
+
+        <div class="project-dialog-actions">
+          <button class="secondary-btn small-btn" type="button" :disabled="assetPurgeRunning" @click="closeAssetPurgeDialog">取消</button>
+          <button class="danger-btn small-btn" type="button" :disabled="assetPurgeRunning" @click="purgeAssetFromTrash">
+            {{ assetPurgeRunning ? '删除中...' : '彻底删除' }}
+          </button>
+        </div>
+      </section>
     </div>
 
     <div v-if="remarkDialogOpen" class="project-dialog-backdrop asset-remark-backdrop" @click.self="closeAssetRemarkDialog">

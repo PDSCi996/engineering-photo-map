@@ -216,6 +216,18 @@ def ensure_v053_asset_remark_column() -> None:
         conn.execute(text("ALTER TABLE assets ADD COLUMN IF NOT EXISTS remark TEXT"))
 
 
+def ensure_v053_asset_trash_columns() -> None:
+    """V0.5.3: add a soft-delete marker for photo recycle-bin support."""
+    statements = [
+        "ALTER TABLE assets ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP",
+        "CREATE INDEX IF NOT EXISTS ix_assets_deleted_at ON assets (deleted_at)",
+    ]
+
+    with engine.begin() as conn:
+        for statement in statements:
+            conn.execute(text(statement))
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     wait_for_database()
@@ -223,6 +235,7 @@ def on_startup() -> None:
     ensure_v031_asset_gps_columns()
     ensure_v052_project_trash_columns()
     ensure_v053_asset_remark_column()
+    ensure_v053_asset_trash_columns()
 
 
 def _safe_json(data: Any) -> Any:

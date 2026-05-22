@@ -62,6 +62,7 @@ class AssetRead(BaseModel):
 
     id: int
     project_id: int
+    project_name: str | None = None
     filename: str
     storage_path: str
     preview_path: str | None = None
@@ -85,6 +86,7 @@ class AssetRead(BaseModel):
 
     created_at: datetime
     updated_at: datetime
+    deleted_at: datetime | None = None
 
 
 class AssetUpdate(BaseModel):

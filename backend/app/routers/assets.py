@@ -44,14 +44,6 @@ ALLOWED_IMAGE_EXTENSIONS = {
 
 
 def make_media_url(relative_path: str | None) -> str | None:
-    """
-    将数据库中的相对路径转换为浏览器可访问的 URL。
-
-    例如：
-    thumbnails/1/a.jpg
-    转成：
-    /media/thumbnails/1/a.jpg
-    """
     if not relative_path:
         return None
 
@@ -59,31 +51,44 @@ def make_media_url(relative_path: str | None) -> str | None:
 
 
 def asset_to_read(asset: Asset) -> AssetRead:
-    """
-    将 Asset 数据库对象转换为前端返回结构。
-
-    V0.2.6 在原始字段基础上额外增加：
-    original_url / preview_url / thumb_url
-
-    V0.3.1 继续返回：
-    latitude / longitude / gps_source / gps_status
-    """
     data = AssetRead.model_validate(asset).model_dump()
 
+    data["project_name"] = (
+        asset.project.name
+        if asset.project is not None and asset.project.deleted_at is None
+        else None
+    )
     data["original_url"] = make_media_url(asset.storage_path)
     data["preview_url"] = make_media_url(asset.preview_path)
     data["thumb_url"] = make_media_url(asset.thumb_path)
-
-    # 兼容旧数据。正常启动迁移后 gps_status 不会为空，这里只是兜底。
     data["gps_status"] = data.get("gps_status") or "none"
 
     return AssetRead(**data)
 
 
+@asset_router.get(
+    "/trash",
+    response_model=list[AssetRead],
+    summary="List recycled photos",
+)
+def list_deleted_assets(
+    db: Session = Depends(get_db),
+):
+    statement = (
+        select(Asset)
+        .where(Asset.deleted_at.is_not(None))
+        .order_by(Asset.deleted_at.desc())
+    )
+
+    assets = db.scalars(statement).all()
+
+    return [asset_to_read(asset) for asset in assets]
+
+
 @asset_router.patch(
     "/{asset_id}",
     response_model=AssetRead,
-    summary="更新单张照片备注",
+    summary="Update a single photo",
 )
 def update_asset(
     asset_id: int,
@@ -92,10 +97,15 @@ def update_asset(
 ):
     asset = db.get(Asset, asset_id)
 
-    if asset is None or asset.project is None or asset.project.deleted_at is not None:
+    if (
+        asset is None
+        or asset.deleted_at is not None
+        or asset.project is None
+        or asset.project.deleted_at is not None
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"照片不存在：{asset_id}",
+            detail=f"Asset not found: {asset_id}",
         )
 
     asset.remark = asset_in.remark
@@ -108,16 +118,104 @@ def update_asset(
     return asset_to_read(asset)
 
 
+@asset_router.delete(
+    "/{asset_id}",
+    summary="Soft delete a single photo",
+)
+def delete_asset(
+    asset_id: int,
+    db: Session = Depends(get_db),
+):
+    asset = db.get(Asset, asset_id)
+
+    if asset is None or asset.project is None or asset.project.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Asset not found: {asset_id}",
+        )
+
+    if asset.deleted_at is None:
+        now = datetime.utcnow()
+        asset.deleted_at = now
+        asset.updated_at = now
+        db.add(asset)
+        db.commit()
+    else:
+        db.commit()
+
+    return {
+        "ok": True,
+        "message": "Photo moved to recycle bin. Image files were not physically deleted.",
+        "asset_id": asset.id,
+        "deleted_at": asset.deleted_at,
+    }
+
+
+@asset_router.post(
+    "/{asset_id}/restore",
+    response_model=AssetRead,
+    summary="Restore a recycled photo",
+)
+def restore_asset(
+    asset_id: int,
+    db: Session = Depends(get_db),
+):
+    asset = db.get(Asset, asset_id)
+
+    if asset is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Asset not found: {asset_id}",
+        )
+
+    if asset.project is None or asset.project.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Original project is unavailable. Restore is not supported yet.",
+        )
+
+    if asset.deleted_at is not None:
+        asset.deleted_at = None
+        asset.updated_at = datetime.utcnow()
+        db.add(asset)
+        db.commit()
+        db.refresh(asset)
+
+    return asset_to_read(asset)
+
+
+@asset_router.delete(
+    "/{asset_id}/purge",
+    summary="Permanently delete a recycled photo database record",
+)
+def purge_asset(
+    asset_id: int,
+    db: Session = Depends(get_db),
+):
+    asset = db.get(Asset, asset_id)
+
+    if asset is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Asset not found: {asset_id}",
+        )
+
+    db.delete(asset)
+    db.commit()
+
+    return {
+        "ok": True,
+        "message": "Photo database record deleted. Image files were not physically deleted.",
+        "asset_id": asset_id,
+    }
+
+
 def make_safe_filename(original_filename: str) -> str:
-    """
-    根据原始文件名生成一个安全、不容易重名的保存文件名。
-    保留中文、英文、数字、横线、下划线和点号。
-    """
     original_name = Path(original_filename or "uploaded_photo").name
     suffix = Path(original_name).suffix.lower()
 
     stem = Path(original_name).stem
-    safe_stem = re.sub(r"[^0-9A-Za-z一-鿿._-]+", "_", stem)
+    safe_stem = re.sub(r"[^\w.-]+", "_", stem, flags=re.UNICODE)
     safe_stem = safe_stem.strip("._-")
 
     if not safe_stem:
@@ -135,7 +233,7 @@ def check_project_exists(project_id: int, db: Session) -> Project:
     if project is None or project.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"项目不存在：{project_id}",
+            detail=f"Project not found: {project_id}",
         )
 
     return project
@@ -148,7 +246,10 @@ def validate_upload_file(file: UploadFile) -> str:
     if suffix not in ALLOWED_IMAGE_EXTENSIONS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"不支持的文件类型：{suffix}。当前仅支持常见图片文件。",
+            detail=(
+                f"Unsupported file type: {suffix}. "
+                "Only common image files are supported."
+            ),
         )
 
     return original_filename
@@ -169,7 +270,7 @@ def save_uploaded_file(project_id: int, file: UploadFile) -> tuple[str, Path]:
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"保存上传文件失败：{exc}",
+            detail=f"Failed to save uploaded file: {exc}",
         ) from exc
     finally:
         file.file.close()
@@ -237,13 +338,13 @@ def queue_media_process_task(asset: Asset, task_record: TaskRecord, db: Session)
     except Exception as exc:
         task_record.status = "failed"
         task_record.progress = 100
-        task_record.error_message = f"创建 Celery 后台任务失败：{exc}"
+        task_record.error_message = f"Failed to create Celery task: {exc}"
         task_record.finished_at = datetime.utcnow()
         db.commit()
 
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"创建后台处理任务失败：{exc}",
+            detail=f"Failed to create background processing task: {exc}",
         ) from exc
 
     task_record.celery_task_id = celery_task.id
@@ -253,23 +354,13 @@ def queue_media_process_task(asset: Asset, task_record: TaskRecord, db: Session)
 @router.post(
     "/upload",
     status_code=status.HTTP_201_CREATED,
-    summary="上传照片到项目并创建后台处理任务，支持单张和多张",
+    summary="Upload photos to a project and queue processing tasks",
 )
 def upload_asset(
     project_id: int,
     file: list[UploadFile] = File(...),
     db: Session = Depends(get_db),
 ):
-    """
-    v0.4.3a：上传接口增强版。
-
-    兼容两种情况：
-    1. 前端只传 1 张照片；
-    2. 前端一次传多张照片，字段名仍然叫 file。
-
-    返回中保留 asset / task 字段，用于兼容旧前端；
-    同时增加 assets / tasks / total / success_count，供后续批量上传前端使用。
-    """
     check_project_exists(project_id, db)
 
     files = file or []
@@ -277,13 +368,13 @@ def upload_asset(
     if len(files) == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="没有收到任何上传文件。",
+            detail="No upload files received.",
         )
 
     if len(files) > MAX_UPLOAD_FILES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"一次最多上传 {MAX_UPLOAD_FILES} 张照片，当前选择了 {len(files)} 张。",
+            detail=f"At most {MAX_UPLOAD_FILES} photos can be uploaded at once. Got {len(files)}.",
         )
 
     created_assets: list[Asset] = []
@@ -326,16 +417,12 @@ def upload_asset(
 
     return {
         "status": "queued",
-        "message": f"已上传 {len(created_assets)} 张照片，后台处理任务已创建。",
+        "message": f"Uploaded {len(created_assets)} photo(s); processing tasks were created.",
         "total": len(files),
         "success_count": len(created_assets),
         "failed_count": 0,
-
-        # 兼容旧前端：旧代码如果读取 data.asset / data.task，仍然能拿到第一张。
         "asset": asset_to_read(first_asset),
         "task": first_task,
-
-        # 批量上传增强字段。
         "assets": [asset_to_read(asset) for asset in created_assets],
         "tasks": created_tasks,
     }
@@ -344,7 +431,7 @@ def upload_asset(
 @router.get(
     "",
     response_model=list[AssetRead],
-    summary="获取项目照片列表",
+    summary="List project photos",
 )
 def list_assets(
     project_id: int,
@@ -355,6 +442,7 @@ def list_assets(
     statement = (
         select(Asset)
         .where(Asset.project_id == project_id)
+        .where(Asset.deleted_at.is_(None))
         .order_by(Asset.created_at.desc())
     )
 

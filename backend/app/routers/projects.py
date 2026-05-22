@@ -238,7 +238,9 @@ def _task_project_id_expr():
 
 def _project_count_maps(db: Session) -> tuple[dict[int, int], dict[int, int]]:
     asset_rows = db.execute(
-        select(Asset.project_id, func.count(Asset.id)).group_by(Asset.project_id)
+        select(Asset.project_id, func.count(Asset.id))
+        .where(Asset.deleted_at.is_(None))
+        .group_by(Asset.project_id)
     ).all()
     photo_counts = {int(project_id): int(count) for project_id, count in asset_rows if project_id is not None}
 
@@ -361,6 +363,7 @@ def _project_point_assets(project_id: int, db: Session) -> list[Asset]:
     statement = (
         select(Asset)
         .where(Asset.project_id == project_id)
+        .where(Asset.deleted_at.is_(None))
         .where(Asset.latitude.is_not(None))
         .where(Asset.longitude.is_not(None))
         .order_by(Asset.created_at.desc())
@@ -833,7 +836,7 @@ def update_asset_gps(
 
     asset = db.get(Asset, asset_id)
 
-    if asset is None or asset.project_id != project_id:
+    if asset is None or asset.deleted_at is not None or asset.project_id != project_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"照片不存在或不属于当前项目：asset_id={asset_id}",
