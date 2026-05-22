@@ -79,6 +79,7 @@ const mapAssets = ref([])
 const mapAssetsMessage = ref('尚未加载地图点位。')
 const mapAssetsLoading = ref(false)
 const assetFilter = ref('all')
+const assetSortMode = ref('shot_asc')
 const expandedAssetIds = ref(new Set())
 const previewAsset = ref(null)
 const mapPointGroupAssets = ref([])
@@ -500,24 +501,92 @@ const gpsAssets = computed(() => {
 })
 
 const filteredAssets = computed(() => {
+  let source = assets.value
+
   if (assetFilter.value === 'gps') {
-    return gpsAssets.value
+    source = gpsAssets.value
+  } else if (assetFilter.value === 'no_gps') {
+    source = noGpsAssets.value
+  } else if (assetFilter.value === 'processed') {
+    source = assets.value.filter((item) => assetProcessed(item))
+  } else if (assetFilter.value === 'pending') {
+    source = assets.value.filter((item) => !assetProcessed(item))
   }
 
-  if (assetFilter.value === 'no_gps') {
-    return noGpsAssets.value
-  }
-
-  if (assetFilter.value === 'processed') {
-    return assets.value.filter((item) => assetProcessed(item))
-  }
-
-  if (assetFilter.value === 'pending') {
-    return assets.value.filter((item) => !assetProcessed(item))
-  }
-
-  return assets.value
+  return sortAssets(source)
 })
+
+function firstValidTimestamp(item, fields) {
+  for (const field of fields) {
+    const value = item?.[field]
+    if (!value) {
+      continue
+    }
+
+    const timestamp = new Date(value).getTime()
+    if (Number.isFinite(timestamp)) {
+      return timestamp
+    }
+  }
+
+  return null
+}
+
+function compareNullableNumber(leftValue, rightValue, direction = 'asc') {
+  const leftMissing = leftValue === null || leftValue === undefined
+  const rightMissing = rightValue === null || rightValue === undefined
+
+  if (leftMissing && rightMissing) {
+    return 0
+  }
+
+  if (leftMissing) {
+    return 1
+  }
+
+  if (rightMissing) {
+    return -1
+  }
+
+  return direction === 'desc' ? rightValue - leftValue : leftValue - rightValue
+}
+
+function assetShotTimestamp(item) {
+  return firstValidTimestamp(item, ['shot_at', 'taken_at', 'takenAt', 'captured_at', 'exif_time', 'photo_time', 'created_at', 'createdAt'])
+}
+
+function assetUploadTimestamp(item) {
+  return firstValidTimestamp(item, ['created_at', 'createdAt'])
+}
+
+function sortAssets(items) {
+  const collator = new Intl.Collator('zh-CN', {
+    numeric: true,
+    sensitivity: 'base',
+  })
+
+  return [...items].sort((left, right) => {
+    switch (assetSortMode.value) {
+      case 'shot_desc':
+        return compareNullableNumber(assetShotTimestamp(left), assetShotTimestamp(right), 'desc')
+      case 'upload_desc':
+        return compareNullableNumber(assetUploadTimestamp(left), assetUploadTimestamp(right), 'desc')
+      case 'upload_asc':
+        return compareNullableNumber(assetUploadTimestamp(left), assetUploadTimestamp(right), 'asc')
+      case 'filename_asc':
+        return collator.compare(assetFilename(left), assetFilename(right))
+      case 'filename_desc':
+        return collator.compare(assetFilename(right), assetFilename(left))
+      case 'gps_first':
+        return Number(itemHasGps(right)) - Number(itemHasGps(left))
+      case 'no_gps_first':
+        return Number(itemHasGps(left)) - Number(itemHasGps(right))
+      case 'shot_asc':
+      default:
+        return compareNullableNumber(assetShotTimestamp(left), assetShotTimestamp(right), 'asc')
+    }
+  })
+}
 
 const taskStats = computed(() => {
   const source = taskSummary.value?.by_status || {}
@@ -4691,6 +4760,19 @@ onBeforeUnmount(() => {
                 <button :class="assetFilter === 'pending' ? 'photo-filter-chip active' : 'photo-filter-chip'" @click="setAssetFilter('pending')">
                   未处理 {{ assetStats.pending }}
                 </button>
+                <label class="photo-sort-control">
+                  <span>排序</span>
+                  <select v-model="assetSortMode" title="照片排序">
+                    <option value="shot_asc">拍摄时间：旧到新</option>
+                    <option value="shot_desc">拍摄时间：新到旧</option>
+                    <option value="upload_desc">上传时间：新到旧</option>
+                    <option value="upload_asc">上传时间：旧到新</option>
+                    <option value="filename_asc">文件名：升序</option>
+                    <option value="filename_desc">文件名：降序</option>
+                    <option value="gps_first">GPS：有 GPS 优先</option>
+                    <option value="no_gps_first">GPS：无 GPS 优先</option>
+                  </select>
+                </label>
               </div>
 
               <div v-if="photoProjectOptions.length === 0" class="empty-box">暂无项目，请先创建项目。</div>
@@ -5578,7 +5660,6 @@ onBeforeUnmount(() => {
 
         <div class="preview-footer">
           <button class="light-btn" @click="openMedia(assetOriginalUrl(previewAsset))">打开原图</button>
-          <button class="light-btn" @click="openMedia(assetPreviewUrl(previewAsset))">打开预览图</button>
           <button class="dark-btn" @click="closePreview">关闭</button>
         </div>
       </div>
