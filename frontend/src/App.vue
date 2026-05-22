@@ -84,6 +84,11 @@ const expandedAssetIds = ref(new Set())
 const previewAsset = ref(null)
 const mapPointGroupAssets = ref([])
 const selectedAssetId = ref(null)
+const remarkDialogOpen = ref(false)
+const remarkAsset = ref(null)
+const remarkDraft = ref('')
+const remarkSaving = ref(false)
+const remarkMessage = ref('')
 
 const manualGpsAsset = ref(null)
 const manualGpsDraft = ref(null)
@@ -806,6 +811,11 @@ function assetDisplayDate(item) {
 
 function gpsBriefText(item) {
   return itemHasGps(item) ? '有' : '无'
+}
+
+function assetRemarkText(item) {
+  const value = String(item?.remark || '').trim()
+  return value || '-'
 }
 
 function mapCoordinateKey(item) {
@@ -2647,6 +2657,79 @@ function showPreview(asset) {
 
 function closePreview() {
   previewAsset.value = null
+}
+
+function updateAssetEverywhere(updatedAsset) {
+  if (!updatedAsset?.id) {
+    return
+  }
+
+  const sameAsset = (asset) => String(asset?.id) === String(updatedAsset.id)
+  const mergeAsset = (asset) => sameAsset(asset) ? { ...asset, ...updatedAsset } : asset
+
+  assets.value = assets.value.map(mergeAsset)
+  mapAssets.value = mapAssets.value.map(mergeAsset)
+  mapPointGroupAssets.value = mapPointGroupAssets.value.map(mergeAsset)
+
+  if (previewAsset.value && sameAsset(previewAsset.value)) {
+    previewAsset.value = { ...previewAsset.value, ...updatedAsset }
+  }
+
+  if (remarkAsset.value && sameAsset(remarkAsset.value)) {
+    remarkAsset.value = { ...remarkAsset.value, ...updatedAsset }
+  }
+}
+
+function openAssetRemarkDialog(asset) {
+  remarkAsset.value = asset
+  remarkDraft.value = asset?.remark || ''
+  remarkMessage.value = ''
+  remarkDialogOpen.value = true
+}
+
+function closeAssetRemarkDialog(force = false) {
+  if (remarkSaving.value && !force) {
+    return
+  }
+
+  remarkDialogOpen.value = false
+  remarkAsset.value = null
+  remarkDraft.value = ''
+  remarkMessage.value = ''
+}
+
+async function saveAssetRemark() {
+  if (!remarkAsset.value?.id) {
+    return
+  }
+
+  remarkSaving.value = true
+  remarkMessage.value = ''
+
+  try {
+    const response = await fetch(`${API_BASE}/api/assets/${remarkAsset.value.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        remark: remarkDraft.value,
+      }),
+    })
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}))
+      throw new Error(errorData.detail || `保存备注失败：HTTP ${response.status}`)
+    }
+
+    const updatedAsset = await response.json()
+    updateAssetEverywhere(updatedAsset)
+    closeAssetRemarkDialog(true)
+  } catch (error) {
+    remarkMessage.value = error.message || '保存备注失败。'
+  } finally {
+    remarkSaving.value = false
+  }
 }
 
 function showMapPointGroup(assetList) {
@@ -4796,12 +4879,14 @@ onBeforeUnmount(() => {
                   <div class="photo-core-meta">
                     <span><strong>日期：</strong>{{ assetDisplayDate(asset) }}</span>
                     <span><strong>GPS：</strong>{{ gpsBriefText(asset) }}</span>
+                    <span class="photo-remark-line" :title="assetRemarkText(asset)"><strong>备注：</strong>{{ assetRemarkText(asset) }}</span>
                   </div>
 
                   <div class="photo-card-actions">
                     <button class="primary-btn small-btn" @click.stop="showPreview(asset)">预览</button>
                     <button class="light-btn small-btn" @click.stop="openMedia(assetOriginalUrl(asset))">原图</button>
                     <button class="light-btn small-btn" title="定位到该照片点位" @click.stop="focusMapOnAsset(asset, { forceZoom: true })">定位</button>
+                    <button class="light-btn small-btn" title="编辑照片备注" @click.stop="openAssetRemarkDialog(asset)">备注</button>
                     <button class="dark-btn small-btn" @click.stop="toggleAssetDetail(asset.id)">
                       {{ isAssetExpanded(asset.id) ? '收起' : '详情' }}
                     </button>
@@ -4813,6 +4898,7 @@ onBeforeUnmount(() => {
                   <p><strong>asset id：</strong>{{ asset.id }}</p>
                   <p><strong>项目：</strong>{{ assetProjectName(asset) }}</p>
                   <p><strong>project id：</strong>{{ asset.project_id }}</p>
+                  <p class="remark-full-text"><strong>备注：</strong>{{ assetRemarkText(asset) }}</p>
                   <p><strong>拍摄时间：</strong>{{ formatDate(asset.shot_at) }}</p>
                   <p><strong>创建时间：</strong>{{ formatDate(asset.created_at) }}</p>
                   <p><strong>GPS：</strong>{{ gpsBriefText(asset) }}</p>
@@ -5633,6 +5719,37 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <div v-if="remarkDialogOpen" class="project-dialog-backdrop" @click.self="closeAssetRemarkDialog">
+      <section class="project-dialog asset-remark-dialog" role="dialog" aria-modal="true" aria-label="编辑照片备注">
+        <div class="project-dialog-header">
+          <div>
+            <h3>编辑照片备注</h3>
+            <p class="asset-remark-meta">{{ assetFilename(remarkAsset) }}</p>
+          </div>
+          <button type="button" class="project-dialog-close" aria-label="关闭照片备注编辑" @click="closeAssetRemarkDialog">×</button>
+        </div>
+
+        <div class="asset-remark-meta-grid">
+          <p><strong>项目：</strong>{{ assetProjectName(remarkAsset) }}</p>
+          <p><strong>拍摄时间：</strong>{{ formatDate(remarkAsset?.shot_at) }}</p>
+        </div>
+
+        <label class="asset-remark-editor">
+          <span>备注</span>
+          <textarea v-model="remarkDraft" placeholder="可填写现场说明、修复前后、复核意见等备注"></textarea>
+        </label>
+
+        <div v-if="remarkMessage" class="project-dialog-message">{{ remarkMessage }}</div>
+
+        <div class="project-dialog-actions">
+          <button class="secondary-btn small-btn" type="button" :disabled="remarkSaving" @click="closeAssetRemarkDialog">取消</button>
+          <button class="primary-btn small-btn" type="button" :disabled="remarkSaving" @click="saveAssetRemark">
+            {{ remarkSaving ? '保存中...' : '保存' }}
+          </button>
+        </div>
+      </section>
+    </div>
+
     <div v-if="previewAsset" class="preview-mask" @click.self="closePreview">
       <div class="preview-modal">
         <div class="preview-header">
@@ -5656,6 +5773,7 @@ onBeforeUnmount(() => {
           <p><strong>GPS 状态：</strong>{{ gpsStatusText(previewAsset) }}</p>
           <p><strong>GPS 坐标：</strong>{{ assetCoordinateText(previewAsset) }}</p>
           <p><strong>处理状态：</strong>{{ assetStatusText(previewAsset) }}</p>
+          <p class="remark-full-text"><strong>备注：</strong>{{ assetRemarkText(previewAsset) }}</p>
         </div>
 
         <div class="preview-footer">

@@ -14,7 +14,7 @@ from sqlalchemy import inspect, text
 from app import models  # noqa: F401
 from app.celery_client import REDIS_URL, celery_app
 from app.database import Base, engine
-from app.routers.assets import router as assets_router
+from app.routers.assets import asset_router, router as assets_router
 from app.routers.projects import router as projects_router
 from app.routers.tasks import router as tasks_router
 
@@ -88,6 +88,7 @@ app.mount("/media", StaticFiles(directory=str(DATA_DIR)), name="media")
 
 app.include_router(projects_router)
 app.include_router(assets_router)
+app.include_router(asset_router)
 app.include_router(tasks_router)
 
 
@@ -209,12 +210,19 @@ def ensure_v052_project_trash_columns() -> None:
             conn.execute(text(statement))
 
 
+def ensure_v053_asset_remark_column() -> None:
+    """V0.5.3: add optional photo remark text for asset cards."""
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE assets ADD COLUMN IF NOT EXISTS remark TEXT"))
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     wait_for_database()
     Base.metadata.create_all(bind=engine)
     ensure_v031_asset_gps_columns()
     ensure_v052_project_trash_columns()
+    ensure_v053_asset_remark_column()
 
 
 def _safe_json(data: Any) -> Any:

@@ -47,6 +47,7 @@ class Asset(Base):
     storage_path: Mapped[str] = mapped_column(Text, nullable=False)
     preview_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     thumb_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    remark: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     shot_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     exif_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)

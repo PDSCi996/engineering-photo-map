@@ -66,6 +66,7 @@ class AssetRead(BaseModel):
     storage_path: str
     preview_path: str | None = None
     thumb_path: str | None = None
+    remark: str | None = None
 
     # V0.2.6：前端可直接使用的图片访问地址
     original_url: str | None = None
@@ -84,6 +85,10 @@ class AssetRead(BaseModel):
 
     created_at: datetime
     updated_at: datetime
+
+
+class AssetUpdate(BaseModel):
+    remark: str | None = Field(default=None, description="照片备注")
 
 
 class MapAssetRead(BaseModel):

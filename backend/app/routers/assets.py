@@ -12,11 +12,16 @@ from sqlalchemy.orm import Session
 from app.celery_client import celery_app
 from app.database import get_db
 from app.models import Asset, Project, TaskRecord
-from app.schemas import AssetRead
+from app.schemas import AssetRead, AssetUpdate
 
 
 router = APIRouter(
     prefix="/api/projects/{project_id}/assets",
+    tags=["assets"],
+)
+
+asset_router = APIRouter(
+    prefix="/api/assets",
     tags=["assets"],
 )
 
@@ -73,6 +78,34 @@ def asset_to_read(asset: Asset) -> AssetRead:
     data["gps_status"] = data.get("gps_status") or "none"
 
     return AssetRead(**data)
+
+
+@asset_router.patch(
+    "/{asset_id}",
+    response_model=AssetRead,
+    summary="更新单张照片备注",
+)
+def update_asset(
+    asset_id: int,
+    asset_in: AssetUpdate,
+    db: Session = Depends(get_db),
+):
+    asset = db.get(Asset, asset_id)
+
+    if asset is None or asset.project is None or asset.project.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"照片不存在：{asset_id}",
+        )
+
+    asset.remark = asset_in.remark
+    asset.updated_at = datetime.utcnow()
+
+    db.add(asset)
+    db.commit()
+    db.refresh(asset)
+
+    return asset_to_read(asset)
 
 
 def make_safe_filename(original_filename: str) -> str:
