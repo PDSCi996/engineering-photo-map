@@ -464,6 +464,25 @@ const rightPanelStyle = computed(() => ({
   left: sidebarOpen.value && !sidebarMaximized.value ? `${sidebarWidth.value}px` : '0px',
 }))
 
+const assetRemarkDialogStyle = computed(() => {
+  const viewportWidth = window.innerWidth || 1024
+  const viewportHeight = window.innerHeight || 760
+  const dialogWidth = Math.min(480, Math.max(320, viewportWidth - 32))
+  const gap = 16
+  const top = viewportHeight < 680 ? 96 : 260
+  const dockedLeft = sidebarWidth.value + gap
+  const canDockBesideSidebar = sidebarOpen.value
+    && !sidebarMaximized.value
+    && viewportWidth >= dockedLeft + dialogWidth + gap
+
+  return {
+    left: canDockBesideSidebar ? `${dockedLeft}px` : '50%',
+    top: `${top}px`,
+    transform: canDockBesideSidebar ? 'none' : 'translateX(-50%)',
+    maxHeight: `calc(100vh - ${top + 16}px)`,
+  }
+})
+
 const mapGroupStats = computed(() => {
   const groups = buildMapAssetGroups(mapAssets.value)
 
@@ -5719,8 +5738,8 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="remarkDialogOpen" class="project-dialog-backdrop" @click.self="closeAssetRemarkDialog">
-      <section class="project-dialog asset-remark-dialog" role="dialog" aria-modal="true" aria-label="编辑照片备注">
+    <div v-if="remarkDialogOpen" class="project-dialog-backdrop asset-remark-backdrop" @click.self="closeAssetRemarkDialog">
+      <section class="project-dialog asset-remark-dialog" :style="assetRemarkDialogStyle" role="dialog" aria-modal="true" aria-label="编辑照片备注">
         <div class="project-dialog-header">
           <div>
             <h3>编辑照片备注</h3>

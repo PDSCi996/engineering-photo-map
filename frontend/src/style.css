@@ -1615,7 +1615,20 @@ select:focus {
 }
 
 .asset-remark-dialog {
-  max-width: 440px;
+  position: fixed;
+  width: min(480px, calc(100vw - 32px));
+  overflow: auto;
+  max-width: none;
+}
+
+.asset-remark-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: block;
+  padding: 0;
+  border-radius: 0;
+  background: rgba(15, 23, 42, 0.08);
 }
 
 .asset-remark-meta {
