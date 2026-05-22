@@ -12,12 +12,13 @@ import ClusterSource from 'ol/source/Cluster'
 import { fromLonLat, toLonLat } from 'ol/proj'
 import Feature from 'ol/Feature'
 import Point from 'ol/geom/Point'
-import { boundingExtent } from 'ol/extent'
+import { boundingExtent, containsCoordinate } from 'ol/extent'
 import { Fill, Icon, Stroke, Style, Text } from 'ol/style'
 import ScaleLine from 'ol/control/ScaleLine'
 
 const APP_VERSION = '0.3.27'
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
+const SINGLE_ASSET_FOCUS_ZOOM = 18
 
 const currentRoute = ref(window.location.hash || '#/')
 
@@ -368,6 +369,19 @@ function syncSelectedPhotoProject() {
   return fallbackId
 }
 
+function syncHighlightProjectFromPhotoSelection(projectId = selectedPhotoProjectId.value) {
+  const targetId = Number(projectId)
+  if (!targetId) {
+    return
+  }
+
+  const project = projects.value.find((item) => Number(item.id) === targetId)
+  if (project) {
+    currentProject.value = project
+    refreshMarkerStyles()
+  }
+}
+
 function addProjectOperationLog(type, message) {
   const text = String(message || '').trim()
 
@@ -580,8 +594,8 @@ function markerStyleForCount(count, selected = false, kind = 'cluster', current 
   const key = `${kind}:${selected ? 'selected' : 'normal'}:${current ? 'current' : 'other'}:${label}`
 
   if (!markerCountStyleCache.has(key)) {
-    const fillColor = current ? '#ef4444' : '#2563eb'
-    const labelColor = current ? '#b91c1c' : selected ? '#c2410c' : '#1d4ed8'
+    const fillColor = selected ? '#f97316' : current ? '#ef4444' : '#2563eb'
+    const labelColor = selected ? '#c2410c' : current ? '#b91c1c' : '#1d4ed8'
     const scale = selected ? 1.14 : kind === 'single' ? 0.98 : 1
 
     markerCountStyleCache.set(key, new Style({
@@ -697,6 +711,25 @@ function assetCoordinateText(item) {
   const longitude = parseCoordinate(item.longitude)
 
   return `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`
+}
+
+function assetProjectName(item) {
+  const projectId = assetProjectId(item)
+  return (
+    item?.display_project_name ||
+    item?.project_name ||
+    projects.value.find((project) => Number(project.id) === projectId)?.name ||
+    '未知'
+  )
+}
+
+function assetDisplayDate(item) {
+  const value = item?.shot_at || item?.created_at
+  return value ? formatDate(value) : '无'
+}
+
+function gpsBriefText(item) {
+  return itemHasGps(item) ? '有' : '无'
 }
 
 function mapCoordinateKey(item) {
@@ -2425,10 +2458,10 @@ function assetOriginalUrl(item) {
 
 function assetStatusText(item) {
   if (assetProcessed(item)) {
-    return '处理完成'
+    return '已处理'
   }
 
-  return '等待处理/旧照片'
+  return '未处理'
 }
 
 function assetStatusClass(item) {
@@ -2478,7 +2511,6 @@ function gpsSourceText(item) {
   return '未知/历史数据'
 }
 
-
 function gpsStatusText(item) {
   if (!itemHasGps(item)) {
     return '无 GPS'
@@ -2507,10 +2539,6 @@ function gpsStatusText(item) {
   }
 
   return rawStatus || '有效'
-}
-
-function shotTimeText(item) {
-  return item?.shot_at ? '有' : '无'
 }
 
 function setAssetFilter(value) {
@@ -2550,7 +2578,6 @@ function closeMapPointGroup() {
 }
 
 function openMapPointGroupAsset(asset) {
-  closeMapPointGroup()
   selectAsset(asset)
   showPreview(asset)
 }
@@ -2563,7 +2590,22 @@ async function focusAssetInSidebarFromMap(asset, options = {}) {
   // 地图点位点击只负责“定位和选择”，不直接弹出大图预览。
   // 大图预览仍然保留在左侧照片卡片的“查看预览”按钮里。
   closePreview()
+  if (mapUiPanel.value === 'message') {
+    closeMapPanel()
+  }
   activeSidebarTab.value = 'photos'
+  const projectId = assetProjectId(asset)
+
+  if (projectId) {
+    syncHighlightProjectFromPhotoSelection(projectId)
+  }
+
+  if (projectId && Number(selectedPhotoProjectId.value) !== Number(projectId)) {
+    selectedPhotoProjectId.value = projectId
+    await loadAssets(projectId)
+  } else if (!assets.value.some((item) => String(item.id) === String(asset.id))) {
+    await loadAssets(projectId || selectedPhotoProjectId.value)
+  }
 
   if (!sidebarOpen.value) {
     openSidebar()
@@ -2575,6 +2617,7 @@ async function focusAssetInSidebarFromMap(asset, options = {}) {
   await focusMapOnAsset(asset, {
     scrollList: true,
     keepZoom: options.keepZoom === true,
+    forceZoom: options.forceZoom === true,
   })
 }
 
@@ -2596,6 +2639,17 @@ function refreshMarkerStyles() {
 function selectAsset(asset) {
   selectedAssetId.value = asset?.id ?? null
   refreshMarkerStyles()
+}
+
+function clearSelectedAssetIfNotInAssetList(assetList = assets.value) {
+  if (!selectedAssetId.value) {
+    return
+  }
+
+  const stillVisible = (assetList || []).some((asset) => String(asset.id) === String(selectedAssetId.value))
+  if (!stillVisible) {
+    selectAsset(null)
+  }
 }
 
 async function selectSidebarAsset(asset) {
@@ -2649,14 +2703,23 @@ async function focusMapOnAsset(asset, options = {}) {
 
   if (mapInstance) {
     const view = mapInstance.getView()
-    const currentZoom = Number(view.getZoom() || 0)
-    const targetZoom = options.keepZoom ? currentZoom : Math.max(currentZoom, 17)
+    const mapSize = mapInstance.getSize()
+    const inCurrentView = mapSize
+      ? containsCoordinate(view.calculateExtent(mapSize), coordinate)
+      : false
 
-    view.animate({
-      center: coordinate,
-      zoom: targetZoom,
-      duration: 380,
-    })
+    if (options.forceZoom) {
+      view.animate({
+        center: coordinate,
+        zoom: SINGLE_ASSET_FOCUS_ZOOM,
+        duration: 360,
+      })
+    } else if (!inCurrentView) {
+      view.animate({
+        center: coordinate,
+        duration: 320,
+      })
+    }
   }
 
   if (options.scrollList) {
@@ -2666,7 +2729,7 @@ async function focusMapOnAsset(asset, options = {}) {
 
 async function locateMapPointFromGroup(asset) {
   closeMapPointGroup()
-  await focusAssetInSidebarFromMap(asset)
+  await focusAssetInSidebarFromMap(asset, { forceZoom: true })
 }
 
 function roundGpsCoordinate(value) {
@@ -3346,6 +3409,7 @@ async function loadAssets(projectId = null) {
 
   try {
     assets.value = await fetchAssetsForProject(targetProjectId)
+    clearSelectedAssetIfNotInAssetList(assets.value)
     uploadMessage.value = `已加载 ${assets.value.length} 张照片记录。`
   } catch (error) {
     uploadMessage.value = error.message
@@ -3362,6 +3426,7 @@ async function refreshPhotoAssets() {
 }
 
 async function handlePhotoProjectChange() {
+  syncHighlightProjectFromPhotoSelection(selectedPhotoProjectId.value)
   await loadAssets(selectedPhotoProjectId.value)
 }
 
@@ -4595,52 +4660,40 @@ onBeforeUnmount(() => {
                 :id="assetDomId(asset)"
                 :key="asset.id"
                 :class="['photo-card', { 'photo-card-selected': isSelectedAsset(asset) }]"
+                :title="assetFilename(asset)"
                 @click="selectSidebarAsset(asset)"
               >
                 <button class="photo-thumb-button" @click.stop="selectSidebarAsset(asset)">
                   <img v-if="assetThumbUrl(asset)" :src="assetThumbUrl(asset)" :alt="assetFilename(asset)" />
-                  <span v-else>暂无缩略图</span>
+                  <span v-else>无图</span>
                 </button>
 
                 <div class="photo-info">
-                  <h3>#{{ asset.id }} {{ assetFilename(asset) }}</h3>
-
-                  <div class="badge-row">
-                    <span :class="['badge', assetStatusClass(asset)]">
-                      {{ assetStatusText(asset) }}
-                    </span>
-                    <span :class="['badge', itemHasGps(asset) ? 'badge-success' : 'badge-muted']">
-                      GPS：{{ gpsText(asset) }}
-                    </span>
-                    <span :class="['badge', itemHasGps(asset) ? 'badge-success' : 'badge-muted']">
-                      来源：{{ gpsSourceText(asset) }}
-                    </span>
-                    <span :class="['badge', asset.shot_at ? 'badge-success' : 'badge-muted']">
-                      拍摄时间：{{ shotTimeText(asset) }}
-                    </span>
+                  <div class="photo-core-meta">
+                    <span><strong>日期：</strong>{{ assetDisplayDate(asset) }}</span>
+                    <span><strong>GPS：</strong>{{ gpsBriefText(asset) }}</span>
                   </div>
 
-                  <p><strong>拍摄时间：</strong>{{ formatDate(asset.shot_at) }}</p>
-                  <p><strong>创建时间：</strong>{{ formatDate(asset.created_at) }}</p>
-                  <p><strong>GPS 来源：</strong>{{ gpsSourceText(asset) }}</p>
-                  <p><strong>GPS 状态：</strong>{{ gpsStatusText(asset) }}</p>
-                  <p><strong>GPS 坐标：</strong>{{ assetCoordinateText(asset) }}</p>
-
-                  <div class="button-row">
-                    <button class="primary-btn small-btn" @click.stop="showPreview(asset)">查看预览</button>
-                    <button class="light-btn small-btn" @click.stop="openMedia(assetOriginalUrl(asset))">打开原图</button>
-                    <button class="light-btn small-btn" :disabled="!itemHasGps(asset)" @click.stop="focusMapOnAsset(asset)">定位点位</button>
+                  <div class="photo-card-actions">
+                    <button class="primary-btn small-btn" @click.stop="showPreview(asset)">预览</button>
+                    <button class="light-btn small-btn" @click.stop="openMedia(assetOriginalUrl(asset))">原图</button>
+                    <button class="light-btn small-btn" :disabled="!itemHasGps(asset)" title="定位到该照片点位" @click.stop="focusMapOnAsset(asset, { forceZoom: true })">定位</button>
+                    <button class="dark-btn small-btn" @click.stop="toggleAssetDetail(asset.id)">
+                      {{ isAssetExpanded(asset.id) ? '收起' : '详情' }}
+                    </button>
                   </div>
-
-                  <button class="dark-btn small-btn" @click.stop="toggleAssetDetail(asset.id)">
-                    {{ isAssetExpanded(asset.id) ? '收起详情' : '展开详情' }}
-                  </button>
 
                   <div v-if="isAssetExpanded(asset.id)" class="detail-box">
+                    <p><strong>文件名：</strong>{{ assetFilename(asset) }}</p>
                     <p><strong>asset id：</strong>{{ asset.id }}</p>
+                    <p><strong>项目：</strong>{{ assetProjectName(asset) }}</p>
                     <p><strong>project id：</strong>{{ asset.project_id }}</p>
+                    <p><strong>拍摄时间：</strong>{{ formatDate(asset.shot_at) }}</p>
+                    <p><strong>创建时间：</strong>{{ formatDate(asset.created_at) }}</p>
+                    <p><strong>GPS：</strong>{{ gpsBriefText(asset) }}</p>
                     <p><strong>latitude：</strong>{{ asset.latitude ?? '-' }}</p>
                     <p><strong>longitude：</strong>{{ asset.longitude ?? '-' }}</p>
+                    <p><strong>GPS 坐标：</strong>{{ assetCoordinateText(asset) }}</p>
                     <p><strong>GPS 来源：</strong>{{ gpsSourceText(asset) }}</p>
                     <p><strong>GPS 状态：</strong>{{ gpsStatusText(asset) }}</p>
                     <p><strong>gps_source：</strong>{{ asset.gps_source || '-' }}</p>
@@ -5130,7 +5183,7 @@ onBeforeUnmount(() => {
 
               <div v-else-if="mapUiPanel === 'legend'" class="osm-panel-body legend-list">
                 <p><span class="legend-pin blue"></span>普通照片点位</p>
-                <p><span class="legend-pin orange"></span>手工补点临时点（未保存）</p>
+                <p><span class="legend-pin orange"></span>当前选中照片 / 手工补点临时点</p>
                 <p><span class="legend-pin numbered">3</span>聚合点位 / 重合点位</p>
                 <p class="panel-muted">后续版本可继续增加道路、管网、井盖、施工范围等图层图例。</p>
               </div>
@@ -5440,13 +5493,11 @@ onBeforeUnmount(() => {
             <div v-else class="map-point-group-thumb-empty">暂无缩略图</div>
             <div class="map-point-group-info">
               <strong>{{ assetFilename(asset) }}</strong>
-              <span>#{{ asset.id }} · {{ formatDate(asset.shot_at) }}</span>
-              <span>GPS 来源：{{ gpsSourceText(asset) }}</span>
-              <span>GPS 状态：{{ gpsStatusText(asset) }}</span>
-              <span>GPS 坐标：{{ assetCoordinateText(asset) }}</span>
+              <span>项目：{{ assetProjectName(asset) }}</span>
+              <span>时间：{{ assetDisplayDate(asset) }}</span>
               <div class="map-point-group-actions">
-                <button class="primary-btn small-btn" @click="openMapPointGroupAsset(asset)">查看预览</button>
-                <button class="light-btn small-btn" @click="locateMapPointFromGroup(asset)">定位列表</button>
+                <button class="primary-btn small-btn" @click="openMapPointGroupAsset(asset)">预览</button>
+                <button class="light-btn small-btn" @click="locateMapPointFromGroup(asset)">定位</button>
               </div>
             </div>
           </div>
