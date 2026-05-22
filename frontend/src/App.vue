@@ -2590,6 +2590,7 @@ async function focusAssetInSidebarFromMap(asset, options = {}) {
   if (!asset) {
     return
   }
+  closePreview()
 
   // 地图点位点击只负责“定位和选择”，不直接弹出大图预览。
   // 大图预览仍然保留在左侧照片卡片的“查看预览”按钮里。
@@ -2660,10 +2661,17 @@ async function selectSidebarAsset(asset) {
   if (!asset) {
     return
   }
+  closePreview()
 
   // 左侧照片卡片点击只负责选择、定位和高亮，不直接弹出大图预览。
   // 大图预览统一保留给“查看预览”按钮。
   closePreview()
+
+  if (isSelectedAsset(asset)) {
+    selectAsset(null)
+    return
+  }
+
   selectAsset(asset)
 
   if (isValidMapAsset(asset)) {
@@ -2694,12 +2702,16 @@ async function scrollAssetIntoView(asset) {
 }
 
 async function focusMapOnAsset(asset, options = {}) {
-  if (!asset || !isValidMapAsset(asset)) {
-    uploadMessage.value = '这张照片没有有效 GPS，暂时不能定位到地图。'
+  if (!asset) {
     return
   }
 
   selectAsset(asset)
+
+  if (!isValidMapAsset(asset)) {
+    uploadMessage.value = '这张照片没有有效 GPS，暂时不能定位到地图。'
+    return
+  }
 
   const latitude = parseCoordinate(asset.latitude)
   const longitude = parseCoordinate(asset.longitude)
@@ -3412,6 +3424,7 @@ async function loadAssets(projectId = null) {
 
   if (!targetProjectId) {
     assets.value = []
+    selectAsset(null)
     uploadMessage.value = photoProjectOptions.value.length > 0
       ? '请先选择项目。'
       : '暂无项目，请先创建项目。'
@@ -3437,6 +3450,13 @@ async function refreshPhotoAssets() {
 }
 
 async function handlePhotoProjectChange() {
+  if (!selectedPhotoProjectId.value) {
+    currentProject.value = null
+    await loadAssets(null)
+    refreshMarkerStyles()
+    return
+  }
+
   syncHighlightProjectFromPhotoSelection(selectedPhotoProjectId.value)
   await loadAssets(selectedPhotoProjectId.value)
 }
@@ -4688,14 +4708,14 @@ onBeforeUnmount(() => {
                   <div class="photo-card-actions">
                     <button class="primary-btn small-btn" @click.stop="showPreview(asset)">预览</button>
                     <button class="light-btn small-btn" @click.stop="openMedia(assetOriginalUrl(asset))">原图</button>
-                    <button class="light-btn small-btn" :disabled="!itemHasGps(asset)" title="定位到该照片点位" @click.stop="focusMapOnAsset(asset, { forceZoom: true })">定位</button>
+                    <button class="light-btn small-btn" title="定位到该照片点位" @click.stop="focusMapOnAsset(asset, { forceZoom: true })">定位</button>
                     <button class="dark-btn small-btn" @click.stop="toggleAssetDetail(asset.id)">
                       {{ isAssetExpanded(asset.id) ? '收起' : '详情' }}
                     </button>
                   </div>
                 </div>
 
-                <div v-if="isAssetExpanded(asset.id)" class="detail-box">
+                <div v-if="isAssetExpanded(asset.id)" class="detail-box" @click.stop>
                   <p><strong>文件名：</strong>{{ assetFilename(asset) }}</p>
                   <p><strong>asset id：</strong>{{ asset.id }}</p>
                   <p><strong>项目：</strong>{{ assetProjectName(asset) }}</p>
