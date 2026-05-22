@@ -382,6 +382,13 @@ function syncHighlightProjectFromPhotoSelection(projectId = selectedPhotoProject
   }
 }
 
+function clearPhotoProjectSelection(message = '请先选择项目后查看照片。') {
+  selectedPhotoProjectId.value = null
+  assets.value = []
+  selectAsset(null)
+  uploadMessage.value = message
+}
+
 function addProjectOperationLog(type, message) {
   const text = String(message || '').trim()
 
@@ -3379,8 +3386,12 @@ async function setCurrentProject(project) {
   currentProject.value = isCurrentProject ? null : project
   if (!isCurrentProject && projectId) {
     selectedPhotoProjectId.value = projectId
+  } else if (isCurrentProject) {
+    clearPhotoProjectSelection()
   }
-  uploadMessage.value = ''
+  if (!isCurrentProject) {
+    uploadMessage.value = ''
+  }
   taskMessage.value = ''
   trackedTaskMessage.value = ''
   trackedTask.value = null
