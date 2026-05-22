@@ -19,6 +19,10 @@ import ScaleLine from 'ol/control/ScaleLine'
 const APP_VERSION = '0.3.27'
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
 const SINGLE_ASSET_FOCUS_ZOOM = 17
+const REMARK_DIALOG_STORAGE_KEY = 'photo-map-remark-dialog-position'
+const REMARK_DIALOG_MARGIN = 8
+const REMARK_DIALOG_MIN_TOP = 88
+const REMARK_DIALOG_DEFAULT_WIDTH = 480
 
 const currentRoute = ref(window.location.hash || '#/')
 
@@ -89,6 +93,10 @@ const remarkAsset = ref(null)
 const remarkDraft = ref('')
 const remarkSaving = ref(false)
 const remarkMessage = ref('')
+const remarkDialogPosition = ref(null)
+const remarkDialogDragging = ref(false)
+const assetRemarkDialogRef = ref(null)
+let remarkDialogDragState = null
 
 const manualGpsAsset = ref(null)
 const manualGpsDraft = ref(null)
@@ -465,23 +473,180 @@ const rightPanelStyle = computed(() => ({
 }))
 
 const assetRemarkDialogStyle = computed(() => {
+  const position = remarkDialogPosition.value || getDefaultRemarkDialogPosition()
+  const top = Math.round(position.top)
+
+  return {
+    left: `${Math.round(position.left)}px`,
+    top: `${top}px`,
+    transform: 'none',
+    maxHeight: `calc(100vh - ${top + 16}px)`,
+  }
+})
+
+function getRemarkDialogSize() {
+  const rect = assetRemarkDialogRef.value?.getBoundingClientRect()
+  const viewportWidth = window.innerWidth || 1024
+
+  return {
+    width: rect?.width || Math.min(REMARK_DIALOG_DEFAULT_WIDTH, Math.max(1, viewportWidth - 32)),
+    height: rect?.height || 360,
+  }
+}
+
+function clampRemarkDialogPosition(position, size = getRemarkDialogSize()) {
   const viewportWidth = window.innerWidth || 1024
   const viewportHeight = window.innerHeight || 760
-  const dialogWidth = Math.min(480, Math.max(320, viewportWidth - 32))
+  const width = Math.min(size.width || REMARK_DIALOG_DEFAULT_WIDTH, Math.max(1, viewportWidth - REMARK_DIALOG_MARGIN * 2))
+  const availableHeight = Math.max(120, viewportHeight - REMARK_DIALOG_MIN_TOP - REMARK_DIALOG_MARGIN)
+  const height = Math.min(size.height || 360, availableHeight)
+  const maxLeft = Math.max(REMARK_DIALOG_MARGIN, viewportWidth - width - REMARK_DIALOG_MARGIN)
+  const maxTop = Math.max(REMARK_DIALOG_MIN_TOP, viewportHeight - height - REMARK_DIALOG_MARGIN)
+
+  return {
+    left: Math.min(Math.max(position.left, REMARK_DIALOG_MARGIN), maxLeft),
+    top: Math.min(Math.max(position.top, REMARK_DIALOG_MIN_TOP), maxTop),
+  }
+}
+
+function getDefaultRemarkDialogPosition(size = getRemarkDialogSize()) {
+  const viewportWidth = window.innerWidth || 1024
+  const viewportHeight = window.innerHeight || 760
+  const dialogWidth = Math.min(size.width || REMARK_DIALOG_DEFAULT_WIDTH, Math.max(1, viewportWidth - 32))
   const gap = 16
-  const top = viewportHeight < 680 ? 96 : 260
   const dockedLeft = sidebarWidth.value + gap
   const canDockBesideSidebar = sidebarOpen.value
     && !sidebarMaximized.value
     && viewportWidth >= dockedLeft + dialogWidth + gap
+  const left = canDockBesideSidebar ? dockedLeft : Math.max(REMARK_DIALOG_MARGIN, (viewportWidth - dialogWidth) / 2)
+  const top = viewportHeight < 680 ? 96 : 260
 
-  return {
-    left: canDockBesideSidebar ? `${dockedLeft}px` : '50%',
-    top: `${top}px`,
-    transform: canDockBesideSidebar ? 'none' : 'translateX(-50%)',
-    maxHeight: `calc(100vh - ${top + 16}px)`,
+  return clampRemarkDialogPosition({ left, top }, size)
+}
+
+function isRemarkDialogPositionInViewport(position, size = getRemarkDialogSize()) {
+  if (!position) {
+    return false
   }
-})
+
+  const viewportWidth = window.innerWidth || 1024
+  const viewportHeight = window.innerHeight || 760
+  const width = Math.min(size.width || REMARK_DIALOG_DEFAULT_WIDTH, Math.max(1, viewportWidth - REMARK_DIALOG_MARGIN * 2))
+  const availableHeight = Math.max(120, viewportHeight - REMARK_DIALOG_MIN_TOP - REMARK_DIALOG_MARGIN)
+  const height = Math.min(size.height || 360, availableHeight)
+
+  return position.left >= REMARK_DIALOG_MARGIN
+    && position.top >= REMARK_DIALOG_MIN_TOP
+    && position.left + width <= viewportWidth - REMARK_DIALOG_MARGIN
+    && position.top + height <= viewportHeight - REMARK_DIALOG_MARGIN
+}
+
+function readStoredRemarkDialogPosition() {
+  try {
+    const rawValue = window.localStorage.getItem(REMARK_DIALOG_STORAGE_KEY)
+    if (!rawValue) {
+      return null
+    }
+
+    const parsed = JSON.parse(rawValue)
+    if (typeof parsed?.left !== 'number' || typeof parsed?.top !== 'number') {
+      return null
+    }
+
+    return {
+      left: parsed.left,
+      top: parsed.top,
+    }
+  } catch {
+    return null
+  }
+}
+
+function saveRemarkDialogPosition(position = remarkDialogPosition.value) {
+  if (!position) {
+    return
+  }
+
+  try {
+    const clamped = clampRemarkDialogPosition(position)
+    window.localStorage.setItem(REMARK_DIALOG_STORAGE_KEY, JSON.stringify({
+      left: Math.round(clamped.left),
+      top: Math.round(clamped.top),
+    }))
+    remarkDialogPosition.value = clamped
+  } catch {
+    // localStorage may be unavailable in private or restricted browser contexts.
+  }
+}
+
+function prepareRemarkDialogPosition() {
+  const size = getRemarkDialogSize()
+  const storedPosition = readStoredRemarkDialogPosition()
+  remarkDialogPosition.value = isRemarkDialogPositionInViewport(storedPosition, size)
+    ? clampRemarkDialogPosition(storedPosition, size)
+    : getDefaultRemarkDialogPosition(size)
+}
+
+function handleRemarkDialogDragMove(event) {
+  if (!remarkDialogDragging.value || !remarkDialogDragState) {
+    return
+  }
+
+  const nextPosition = {
+    left: remarkDialogDragState.startLeft + event.clientX - remarkDialogDragState.startX,
+    top: remarkDialogDragState.startTop + event.clientY - remarkDialogDragState.startY,
+  }
+  remarkDialogPosition.value = clampRemarkDialogPosition(nextPosition, {
+    width: remarkDialogDragState.width,
+    height: remarkDialogDragState.height,
+  })
+}
+
+function stopRemarkDialogDrag() {
+  if (!remarkDialogDragging.value) {
+    return
+  }
+
+  remarkDialogDragging.value = false
+  remarkDialogDragState = null
+  window.removeEventListener('pointermove', handleRemarkDialogDragMove)
+  window.removeEventListener('pointerup', stopRemarkDialogDrag)
+  window.removeEventListener('pointercancel', stopRemarkDialogDrag)
+  saveRemarkDialogPosition()
+}
+
+function startRemarkDialogDrag(event) {
+  if (event.button !== undefined && event.button !== 0) {
+    return
+  }
+
+  const rect = assetRemarkDialogRef.value?.getBoundingClientRect()
+  if (!rect) {
+    return
+  }
+
+  event.preventDefault()
+  event.stopPropagation()
+  remarkDialogDragging.value = true
+  remarkDialogDragState = {
+    startX: event.clientX,
+    startY: event.clientY,
+    startLeft: rect.left,
+    startTop: rect.top,
+    width: rect.width,
+    height: rect.height,
+  }
+  remarkDialogPosition.value = clampRemarkDialogPosition({
+    left: rect.left,
+    top: rect.top,
+  }, {
+    width: rect.width,
+    height: rect.height,
+  })
+  window.addEventListener('pointermove', handleRemarkDialogDragMove)
+  window.addEventListener('pointerup', stopRemarkDialogDrag)
+  window.addEventListener('pointercancel', stopRemarkDialogDrag)
+}
 
 const mapGroupStats = computed(() => {
   const groups = buildMapAssetGroups(mapAssets.value)
@@ -1325,6 +1490,12 @@ function handleWindowResize() {
   setSidebarWidth(sidebarWidth.value, {
     remember: !sidebarMaximized.value,
   })
+  if (remarkDialogOpen.value) {
+    const size = getRemarkDialogSize()
+    remarkDialogPosition.value = isRemarkDialogPositionInViewport(remarkDialogPosition.value, size)
+      ? clampRemarkDialogPosition(remarkDialogPosition.value, size)
+      : getDefaultRemarkDialogPosition(size)
+  }
   refreshMapSizeSoon()
 }
 
@@ -2704,6 +2875,9 @@ function openAssetRemarkDialog(asset) {
   remarkDraft.value = asset?.remark || ''
   remarkMessage.value = ''
   remarkDialogOpen.value = true
+  void nextTick(() => {
+    prepareRemarkDialogPosition()
+  })
 }
 
 function closeAssetRemarkDialog(force = false) {
@@ -2711,6 +2885,8 @@ function closeAssetRemarkDialog(force = false) {
     return
   }
 
+  saveRemarkDialogPosition()
+  stopRemarkDialogDrag()
   remarkDialogOpen.value = false
   remarkAsset.value = null
   remarkDraft.value = ''
@@ -4446,6 +4622,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('hashchange', syncRoute)
   window.removeEventListener('resize', handleWindowResize)
   stopSidebarResize()
+  stopRemarkDialogDrag()
   stopTrackedTaskPolling()
   stopSmartPolling()
 
@@ -5739,13 +5916,20 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="remarkDialogOpen" class="project-dialog-backdrop asset-remark-backdrop" @click.self="closeAssetRemarkDialog">
-      <section class="project-dialog asset-remark-dialog" :style="assetRemarkDialogStyle" role="dialog" aria-modal="true" aria-label="编辑照片备注">
-        <div class="project-dialog-header">
+      <section
+        ref="assetRemarkDialogRef"
+        :class="['project-dialog', 'asset-remark-dialog', { 'asset-remark-dialog-dragging': remarkDialogDragging }]"
+        :style="assetRemarkDialogStyle"
+        role="dialog"
+        aria-modal="true"
+        aria-label="编辑照片备注"
+      >
+        <div class="project-dialog-header asset-remark-drag-handle" @pointerdown="startRemarkDialogDrag">
           <div>
             <h3>编辑照片备注</h3>
             <p class="asset-remark-meta">{{ assetFilename(remarkAsset) }}</p>
           </div>
-          <button type="button" class="project-dialog-close" aria-label="关闭照片备注编辑" @click="closeAssetRemarkDialog">×</button>
+          <button type="button" class="project-dialog-close" aria-label="关闭照片备注编辑" @pointerdown.stop @click="closeAssetRemarkDialog">×</button>
         </div>
 
         <div class="asset-remark-meta-grid">
@@ -5761,8 +5945,8 @@ onBeforeUnmount(() => {
         <div v-if="remarkMessage" class="project-dialog-message">{{ remarkMessage }}</div>
 
         <div class="project-dialog-actions">
-          <button class="secondary-btn small-btn" type="button" :disabled="remarkSaving" @click="closeAssetRemarkDialog">取消</button>
-          <button class="primary-btn small-btn" type="button" :disabled="remarkSaving" @click="saveAssetRemark">
+          <button class="secondary-btn small-btn" type="button" :disabled="remarkSaving" @pointerdown.stop @click="closeAssetRemarkDialog">取消</button>
+          <button class="primary-btn small-btn" type="button" :disabled="remarkSaving" @pointerdown.stop @click="saveAssetRemark">
             {{ remarkSaving ? '保存中...' : '保存' }}
           </button>
         </div>

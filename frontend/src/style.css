@@ -1621,6 +1621,19 @@ select:focus {
   max-width: none;
 }
 
+.asset-remark-drag-handle {
+  cursor: grab;
+  touch-action: none;
+}
+
+.asset-remark-dialog-dragging {
+  user-select: none;
+}
+
+.asset-remark-dialog-dragging .asset-remark-drag-handle {
+  cursor: grabbing;
+}
+
 .asset-remark-backdrop {
   position: fixed;
   inset: 0;
@@ -1667,8 +1680,10 @@ select:focus {
 }
 
 .asset-remark-editor textarea {
-  min-height: 112px;
+  min-height: 120px;
+  max-height: min(45vh, 320px);
   resize: vertical;
+  overflow: auto;
   padding: 9px 10px;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
