@@ -18,7 +18,7 @@ import ScaleLine from 'ol/control/ScaleLine'
 
 const APP_VERSION = '0.3.27'
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
-const SINGLE_ASSET_FOCUS_ZOOM = 18
+const SINGLE_ASSET_FOCUS_ZOOM = 17
 
 const currentRoute = ref(window.location.hash || '#/')
 
@@ -1261,6 +1261,10 @@ function setSidebarTab(tabKey) {
 
   if (tabKey === 'noGps') {
     assetFilter.value = 'no_gps'
+  }
+
+  if (tabKey === 'photos' && selectedPhotoProjectId.value) {
+    void loadAssets(selectedPhotoProjectId.value)
   }
 }
 
@@ -3361,6 +3365,9 @@ async function setCurrentProject(project) {
   const isCurrentProject = Number(currentProject.value?.id) === Number(project?.id)
   const projectId = Number(project?.id)
   currentProject.value = isCurrentProject ? null : project
+  if (!isCurrentProject && projectId) {
+    selectedPhotoProjectId.value = projectId
+  }
   uploadMessage.value = ''
   taskMessage.value = ''
   trackedTaskMessage.value = ''
@@ -3372,6 +3379,10 @@ async function setCurrentProject(project) {
   if (!isCurrentProject && projectId && !selectedProjectIds.value.has(projectId)) {
     selectedProjectIds.value = new Set([...selectedProjectIds.value, projectId])
     await loadMapAssets(null, { fit: false })
+  }
+
+  if (!isCurrentProject && projectId && activeSidebarTab.value === 'photos') {
+    await loadAssets(projectId)
   }
 
   refreshMarkerStyles()
@@ -4682,30 +4693,30 @@ onBeforeUnmount(() => {
                       {{ isAssetExpanded(asset.id) ? '收起' : '详情' }}
                     </button>
                   </div>
+                </div>
 
-                  <div v-if="isAssetExpanded(asset.id)" class="detail-box">
-                    <p><strong>文件名：</strong>{{ assetFilename(asset) }}</p>
-                    <p><strong>asset id：</strong>{{ asset.id }}</p>
-                    <p><strong>项目：</strong>{{ assetProjectName(asset) }}</p>
-                    <p><strong>project id：</strong>{{ asset.project_id }}</p>
-                    <p><strong>拍摄时间：</strong>{{ formatDate(asset.shot_at) }}</p>
-                    <p><strong>创建时间：</strong>{{ formatDate(asset.created_at) }}</p>
-                    <p><strong>GPS：</strong>{{ gpsBriefText(asset) }}</p>
-                    <p><strong>latitude：</strong>{{ asset.latitude ?? '-' }}</p>
-                    <p><strong>longitude：</strong>{{ asset.longitude ?? '-' }}</p>
-                    <p><strong>GPS 坐标：</strong>{{ assetCoordinateText(asset) }}</p>
-                    <p><strong>GPS 来源：</strong>{{ gpsSourceText(asset) }}</p>
-                    <p><strong>GPS 状态：</strong>{{ gpsStatusText(asset) }}</p>
-                    <p><strong>gps_source：</strong>{{ asset.gps_source || '-' }}</p>
-                    <p><strong>gps_status：</strong>{{ asset.gps_status || '-' }}</p>
-                    <p><strong>storage_path：</strong>{{ asset.storage_path || '-' }}</p>
-                    <p><strong>thumb_path：</strong>{{ asset.thumb_path || '-' }}</p>
-                    <p><strong>preview_path：</strong>{{ asset.preview_path || '-' }}</p>
-                    <p><strong>original_url：</strong>{{ asset.original_url || '-' }}</p>
-                    <p><strong>thumb_url：</strong>{{ asset.thumb_url || '-' }}</p>
-                    <p><strong>preview_url：</strong>{{ asset.preview_url || '-' }}</p>
-                    <p><strong>updated_at：</strong>{{ formatDate(asset.updated_at) }}</p>
-                  </div>
+                <div v-if="isAssetExpanded(asset.id)" class="detail-box">
+                  <p><strong>文件名：</strong>{{ assetFilename(asset) }}</p>
+                  <p><strong>asset id：</strong>{{ asset.id }}</p>
+                  <p><strong>项目：</strong>{{ assetProjectName(asset) }}</p>
+                  <p><strong>project id：</strong>{{ asset.project_id }}</p>
+                  <p><strong>拍摄时间：</strong>{{ formatDate(asset.shot_at) }}</p>
+                  <p><strong>创建时间：</strong>{{ formatDate(asset.created_at) }}</p>
+                  <p><strong>GPS：</strong>{{ gpsBriefText(asset) }}</p>
+                  <p><strong>latitude：</strong>{{ asset.latitude ?? '-' }}</p>
+                  <p><strong>longitude：</strong>{{ asset.longitude ?? '-' }}</p>
+                  <p><strong>GPS 坐标：</strong>{{ assetCoordinateText(asset) }}</p>
+                  <p><strong>GPS 来源：</strong>{{ gpsSourceText(asset) }}</p>
+                  <p><strong>GPS 状态：</strong>{{ gpsStatusText(asset) }}</p>
+                  <p><strong>gps_source：</strong>{{ asset.gps_source || '-' }}</p>
+                  <p><strong>gps_status：</strong>{{ asset.gps_status || '-' }}</p>
+                  <p><strong>storage_path：</strong>{{ asset.storage_path || '-' }}</p>
+                  <p><strong>thumb_path：</strong>{{ asset.thumb_path || '-' }}</p>
+                  <p><strong>preview_path：</strong>{{ asset.preview_path || '-' }}</p>
+                  <p><strong>original_url：</strong>{{ asset.original_url || '-' }}</p>
+                  <p><strong>thumb_url：</strong>{{ asset.thumb_url || '-' }}</p>
+                  <p><strong>preview_url：</strong>{{ asset.preview_url || '-' }}</p>
+                  <p><strong>updated_at：</strong>{{ formatDate(asset.updated_at) }}</p>
                 </div>
               </div>
             </div>

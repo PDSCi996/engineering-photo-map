@@ -1565,6 +1565,18 @@ select:focus {
   word-break: break-all;
 }
 
+.photo-card .detail-box {
+  grid-column: 1 / -1;
+  margin-top: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.photo-card .detail-box p {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .section-title-row {
   display: flex;
   align-items: flex-start;
