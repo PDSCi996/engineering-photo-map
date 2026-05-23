@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.celery_client import celery_app
 from app.database import get_db
 from app.models import Asset, Project, TaskRecord
-from app.schemas import AssetRead, AssetUpdate
+from app.schemas import AssetMoveProject, AssetRead, AssetUpdate
 
 
 router = APIRouter(
@@ -114,6 +114,61 @@ def update_asset(
     db.add(asset)
     db.commit()
     db.refresh(asset)
+
+    return asset_to_read(asset)
+
+
+@asset_router.patch(
+    "/{asset_id}/move-project",
+    response_model=AssetRead,
+    summary="Move a single photo to another project",
+)
+def move_asset_project(
+    asset_id: int,
+    move_in: AssetMoveProject,
+    db: Session = Depends(get_db),
+):
+    asset = db.get(Asset, asset_id)
+
+    if asset is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Asset not found: {asset_id}",
+        )
+
+    if asset.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Photo is in recycle bin and cannot be moved.",
+        )
+
+    if asset.project is None or asset.project.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Source project is unavailable.",
+        )
+
+    target_project = db.get(Project, move_in.target_project_id)
+
+    if target_project is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Target project not found: {move_in.target_project_id}",
+        )
+
+    if target_project.deleted_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Target project is in recycle bin and cannot receive photos.",
+        )
+
+    if asset.project_id != target_project.id:
+        asset.project = target_project
+        asset.project_id = target_project.id
+        asset.updated_at = datetime.utcnow()
+        db.add(asset)
+        db.commit()
+        db.refresh(asset)
 
     return asset_to_read(asset)
 

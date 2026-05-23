@@ -1167,6 +1167,7 @@ select:focus {
 }
 
 .asset-delete-backdrop,
+.asset-move-backdrop,
 .asset-purge-backdrop {
   position: fixed;
   inset: 0;
@@ -1181,6 +1182,52 @@ select:focus {
 
 .asset-purge-dialog {
   max-width: 400px;
+}
+
+.asset-move-dialog {
+  max-width: 420px;
+}
+
+.asset-move-body {
+  display: grid;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.asset-move-body p {
+  margin: 0;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-all;
+}
+
+.asset-move-field {
+  display: grid;
+  gap: 5px;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.asset-move-field select {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 28px 4px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+}
+
+.asset-move-field select:focus {
+  border-color: #93c5fd;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(147, 197, 253, 0.22);
 }
 
 .asset-delete-meta {

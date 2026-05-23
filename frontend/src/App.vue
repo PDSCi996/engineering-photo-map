@@ -110,6 +110,11 @@ const assetPurgeDialogOpen = ref(false)
 const assetPurgeTarget = ref(null)
 const assetPurgeRunning = ref(false)
 const assetPurgeMessage = ref('')
+const assetMoveDialogOpen = ref(false)
+const assetMoveTarget = ref(null)
+const assetMoveTargetProjectId = ref(null)
+const assetMoveRunning = ref(false)
+const assetMoveMessage = ref('')
 
 const manualGpsAsset = ref(null)
 const manualGpsDraft = ref(null)
@@ -381,6 +386,10 @@ const selectedPhotoProjectLabel = computed(() => {
   const selectedProject = photoProjectOptions.value.find((project) => Number(project.id) === selectedId)
   return selectedProject ? photoProjectOptionLabel(selectedProject) : '暂无项目，请先创建项目'
 })
+
+const assetMoveTargetProjectOptions = computed(() => photoProjectOptions.value)
+
+const assetMoveCurrentProjectName = computed(() => assetProjectName(assetMoveTarget.value))
 
 function syncSelectedPhotoProject() {
   const projectIds = new Set(photoProjectOptions.value.map((project) => Number(project.id)))
@@ -3172,6 +3181,110 @@ async function purgeAssetFromTrash() {
   }
 }
 
+function removeMovedAssetLocally(assetId) {
+  const targetId = String(assetId)
+  const withoutTarget = (list) => (Array.isArray(list) ? list.filter((item) => String(item?.id) !== targetId) : [])
+
+  assets.value = withoutTarget(assets.value)
+  mapAssets.value = withoutTarget(mapAssets.value)
+  mapPointGroupAssets.value = withoutTarget(mapPointGroupAssets.value)
+
+  removeAssetIdFromExpanded(assetId)
+
+  if (String(selectedAssetId.value) === targetId) {
+    selectAsset(null)
+  }
+
+  if (previewAsset.value && String(previewAsset.value.id) === targetId) {
+    closePreview()
+  }
+
+  if (remarkAsset.value && String(remarkAsset.value.id) === targetId) {
+    closeAssetRemarkDialog(true)
+  }
+
+  if (manualGpsAsset.value && String(manualGpsAsset.value.id) === targetId) {
+    cancelManualGps('照片已移动到其他项目，补点模式已退出。')
+  }
+
+  updateMapMarkers(false)
+}
+
+function openAssetMoveDialog(asset) {
+  assetMoveTarget.value = asset
+  assetMoveTargetProjectId.value = null
+  assetMoveMessage.value = ''
+  assetMoveDialogOpen.value = true
+}
+
+function closeAssetMoveDialog(force = false) {
+  if (assetMoveRunning.value && !force) {
+    return
+  }
+
+  assetMoveDialogOpen.value = false
+  assetMoveTarget.value = null
+  assetMoveTargetProjectId.value = null
+  assetMoveMessage.value = ''
+}
+
+async function moveAssetToProject() {
+  if (!assetMoveTarget.value?.id) {
+    return
+  }
+
+  const assetId = assetMoveTarget.value.id
+  const sourceProjectId = Number(assetMoveTarget.value.project_id)
+  const targetProjectId = Number(assetMoveTargetProjectId.value)
+
+  if (!targetProjectId) {
+    assetMoveMessage.value = '请先选择目标项目。'
+    return
+  }
+
+  if (targetProjectId === sourceProjectId) {
+    assetMoveMessage.value = '目标项目与当前项目相同，无需移动。'
+    return
+  }
+
+  assetMoveRunning.value = true
+  assetMoveMessage.value = ''
+
+  try {
+    const response = await fetch(`${API_BASE}/api/assets/${assetId}/move-project`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        target_project_id: targetProjectId,
+      }),
+    })
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}))
+      throw new Error(errorData.detail || `移动照片失败：HTTP ${response.status}`)
+    }
+
+    const movedAsset = normalizeAssetProjectDisplay(await response.json())
+    removeMovedAssetLocally(assetId)
+    closeAssetMoveDialog(true)
+    uploadMessage.value = `照片已移动到项目“${assetProjectName(movedAsset)}”，真实照片文件未移动。`
+
+    await loadProjects()
+
+    if (selectedPhotoProjectId.value) {
+      await loadAssets(selectedPhotoProjectId.value)
+    }
+
+    await loadMapAssets(null, { fit: false })
+  } catch (error) {
+    assetMoveMessage.value = error.message || '移动照片失败。'
+  } finally {
+    assetMoveRunning.value = false
+  }
+}
+
 function showMapPointGroup(assetList) {
   mapPointGroupAssets.value = Array.isArray(assetList) ? assetList : []
 }
@@ -5332,6 +5445,7 @@ onBeforeUnmount(() => {
                     <button class="light-btn small-btn" @click.stop="openMedia(assetOriginalUrl(asset))">原图</button>
                     <button class="light-btn small-btn" title="定位到该照片点位" @click.stop="focusMapOnAsset(asset, { forceZoom: true })">定位</button>
                     <button class="light-btn small-btn" title="编辑照片备注" @click.stop="openAssetRemarkDialog(asset)">备注</button>
+                    <button class="light-btn small-btn" title="移动照片到其他项目" @click.stop="openAssetMoveDialog(asset)">移动</button>
                     <button class="dark-btn small-btn" @click.stop="toggleAssetDetail(asset.id)">
                       {{ isAssetExpanded(asset.id) ? '收起' : '详情' }}
                     </button>
@@ -6163,6 +6277,52 @@ onBeforeUnmount(() => {
           <button class="dark-btn" @click="closeMapPointGroup">关闭</button>
         </div>
       </div>
+    </div>
+
+    <div v-if="assetMoveDialogOpen" class="project-dialog-backdrop asset-move-backdrop" @click.self="closeAssetMoveDialog">
+      <section class="project-dialog asset-move-dialog" role="dialog" aria-modal="true" aria-label="移动照片">
+        <div class="project-dialog-header">
+          <div>
+            <h3>移动照片</h3>
+            <p class="asset-delete-meta">{{ assetFilename(assetMoveTarget) }}</p>
+          </div>
+          <button type="button" class="project-dialog-close" aria-label="取消移动照片" @click="closeAssetMoveDialog">×</button>
+        </div>
+
+        <div class="asset-move-body">
+          <p><strong>照片：</strong>{{ assetFilename(assetMoveTarget) }}</p>
+          <p><strong>当前项目：</strong>{{ assetMoveCurrentProjectName }}</p>
+          <label class="asset-move-field">
+            <span>目标项目</span>
+            <select v-model.number="assetMoveTargetProjectId" :disabled="assetMoveRunning || assetMoveTargetProjectOptions.length === 0">
+              <option :value="null">请选择目标项目</option>
+              <option
+                v-for="project in assetMoveTargetProjectOptions"
+                :key="project.id"
+                :value="project.id"
+                :disabled="Number(project.id) === Number(assetMoveTarget?.project_id)"
+                :title="photoProjectOptionLabel(project)"
+              >
+                {{ photoProjectOptionLabel(project) }}{{ Number(project.id) === Number(assetMoveTarget?.project_id) ? '（当前项目）' : '' }}
+              </option>
+            </select>
+          </label>
+        </div>
+
+        <div v-if="assetMoveMessage" class="project-dialog-message">{{ assetMoveMessage }}</div>
+
+        <div class="project-dialog-actions">
+          <button class="secondary-btn small-btn" type="button" :disabled="assetMoveRunning" @click="closeAssetMoveDialog">取消</button>
+          <button
+            class="primary-btn small-btn"
+            type="button"
+            :disabled="assetMoveRunning || !assetMoveTargetProjectId || Number(assetMoveTargetProjectId) === Number(assetMoveTarget?.project_id)"
+            @click="moveAssetToProject"
+          >
+            {{ assetMoveRunning ? '移动中...' : '确认移动' }}
+          </button>
+        </div>
+      </section>
     </div>
 
     <div v-if="assetDeleteDialogOpen" class="project-dialog-backdrop asset-delete-backdrop" @click.self="closeAssetDeleteDialog">

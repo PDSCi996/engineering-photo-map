@@ -93,6 +93,10 @@ class AssetUpdate(BaseModel):
     remark: str | None = Field(default=None, description="照片备注")
 
 
+class AssetMoveProject(BaseModel):
+    target_project_id: int = Field(..., ge=1, description="Target project ID")
+
+
 class MapAssetRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
