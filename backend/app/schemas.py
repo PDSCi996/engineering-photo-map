@@ -97,6 +97,16 @@ class AssetMoveProject(BaseModel):
     target_project_id: int = Field(..., ge=1, description="Target project ID")
 
 
+class AssetMoveProjectResult(BaseModel):
+    ok: bool = True
+    message: str = "Photo moved."
+    asset: AssetRead
+    old_project_id: int
+    old_project_name: str | None = None
+    new_project_id: int
+    new_project_name: str | None = None
+
+
 class MapAssetRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.celery_client import celery_app
 from app.database import get_db
 from app.models import Asset, Project, TaskRecord
-from app.schemas import AssetMoveProject, AssetRead, AssetUpdate
+from app.schemas import AssetMoveProject, AssetMoveProjectResult, AssetRead, AssetUpdate
 
 
 router = APIRouter(
@@ -120,7 +120,7 @@ def update_asset(
 
 @asset_router.patch(
     "/{asset_id}/move-project",
-    response_model=AssetRead,
+    response_model=AssetMoveProjectResult,
     summary="Move a single photo to another project",
 )
 def move_asset_project(
@@ -148,6 +148,9 @@ def move_asset_project(
             detail="Source project is unavailable.",
         )
 
+    old_project_id = asset.project_id
+    old_project_name = asset.project.name
+
     target_project = db.get(Project, move_in.target_project_id)
 
     if target_project is None:
@@ -170,7 +173,15 @@ def move_asset_project(
         db.commit()
         db.refresh(asset)
 
-    return asset_to_read(asset)
+    return AssetMoveProjectResult(
+        ok=True,
+        message="Photo moved.",
+        asset=asset_to_read(asset),
+        old_project_id=old_project_id,
+        old_project_name=old_project_name,
+        new_project_id=asset.project_id,
+        new_project_name=asset.project.name if asset.project is not None else target_project.name,
+    )
 
 
 @asset_router.delete(

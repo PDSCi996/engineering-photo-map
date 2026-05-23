@@ -3210,6 +3210,85 @@ function removeMovedAssetLocally(assetId) {
   updateMapMarkers(false)
 }
 
+function updateProjectPhotoCountsAfterMove(oldProjectId, newProjectId) {
+  const oldId = Number(oldProjectId)
+  const newId = Number(newProjectId)
+
+  if (!oldId || !newId || oldId === newId) {
+    return
+  }
+
+  projects.value = projects.value.map((project) => {
+    const projectId = Number(project?.id)
+
+    if (projectId === oldId) {
+      return {
+        ...project,
+        photo_count: Math.max(0, Number(project.photo_count || 0) - 1),
+      }
+    }
+
+    if (projectId === newId) {
+      return {
+        ...project,
+        photo_count: Number(project.photo_count || 0) + 1,
+      }
+    }
+
+    return project
+  })
+}
+
+function applyMovedAssetLocally(movedAsset, oldProjectId, newProjectId) {
+  if (!movedAsset?.id) {
+    return
+  }
+
+  const assetId = movedAsset.id
+  const targetId = String(assetId)
+  const oldId = Number(oldProjectId)
+  const newId = Number(newProjectId)
+  const currentPhotoProjectId = Number(selectedPhotoProjectId.value)
+  const selectedMapProjectIds = selectedProjectIds.value
+  const withoutMovedAsset = (list) => (Array.isArray(list)
+    ? list.filter((item) => String(item?.id) !== targetId)
+    : [])
+
+  if (currentPhotoProjectId === newId) {
+    assets.value = replaceAssetById(withoutMovedAsset(assets.value), movedAsset)
+  } else {
+    assets.value = withoutMovedAsset(assets.value)
+  }
+
+  if (selectedMapProjectIds.has(newId) && isValidMapAsset(movedAsset)) {
+    mapAssets.value = replaceAssetById(withoutMovedAsset(mapAssets.value), movedAsset)
+  } else {
+    mapAssets.value = withoutMovedAsset(mapAssets.value)
+  }
+
+  closeMapPointGroup()
+  updateProjectPhotoCountsAfterMove(oldId, newId)
+  removeAssetIdFromExpanded(assetId)
+
+  if (String(selectedAssetId.value) === targetId) {
+    selectAsset(null)
+  }
+
+  if (previewAsset.value && String(previewAsset.value.id) === targetId) {
+    closePreview()
+  }
+
+  if (remarkAsset.value && String(remarkAsset.value.id) === targetId) {
+    closeAssetRemarkDialog(true)
+  }
+
+  if (manualGpsAsset.value && String(manualGpsAsset.value.id) === targetId) {
+    cancelManualGps('照片已移动到其他项目，补点模式已退出。')
+  }
+
+  updateMapMarkers(false)
+}
+
 function openAssetMoveDialog(asset) {
   assetMoveTarget.value = asset
   assetMoveTargetProjectId.value = null
@@ -3266,18 +3345,14 @@ async function moveAssetToProject() {
       throw new Error(errorData.detail || `移动照片失败：HTTP ${response.status}`)
     }
 
-    const movedAsset = normalizeAssetProjectDisplay(await response.json())
-    removeMovedAssetLocally(assetId)
+    const moveResult = await response.json()
+    const movedAsset = normalizeAssetProjectDisplay(moveResult.asset || moveResult)
+    const oldProjectId = Number(moveResult.old_project_id || sourceProjectId)
+    const newProjectId = Number(moveResult.new_project_id || movedAsset.project_id || targetProjectId)
+
+    applyMovedAssetLocally(movedAsset, oldProjectId, newProjectId)
     closeAssetMoveDialog(true)
     uploadMessage.value = `照片已移动到项目“${assetProjectName(movedAsset)}”，真实照片文件未移动。`
-
-    await loadProjects()
-
-    if (selectedPhotoProjectId.value) {
-      await loadAssets(selectedPhotoProjectId.value)
-    }
-
-    await loadMapAssets(null, { fit: false })
   } catch (error) {
     assetMoveMessage.value = error.message || '移动照片失败。'
   } finally {
