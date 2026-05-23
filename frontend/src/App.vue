@@ -679,6 +679,73 @@ const mapGroupStats = computed(() => {
   }
 })
 
+function groupAssetsByProject(assetList = []) {
+  const groups = new globalThis.Map()
+  const currentIds = currentMapProjectIds()
+  const collator = new Intl.Collator('zh-CN', {
+    numeric: true,
+    sensitivity: 'base',
+  })
+
+  for (const asset of assetList || []) {
+    const projectId = assetProjectId(asset)
+    const key = projectId || `unknown-${asset?.project_name || asset?.display_project_name || 'project'}`
+    const projectName = assetProjectName(asset)
+
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        projectId,
+        projectName,
+        isCurrent: Boolean(projectId && currentIds.has(projectId)),
+        assets: [],
+      })
+    }
+
+    groups.get(key).assets.push(asset)
+  }
+
+  return Array.from(groups.values())
+    .map((group) => ({
+      ...group,
+      assets: sortAssets(group.assets),
+    }))
+    .sort((left, right) => {
+      if (left.isCurrent !== right.isCurrent) {
+        return left.isCurrent ? -1 : 1
+      }
+
+      return collator.compare(left.projectName || '', right.projectName || '')
+    })
+}
+
+const mapPointGroupProjectGroups = computed(() => groupAssetsByProject(mapPointGroupAssets.value))
+
+const hasCurrentMapPointGroupProject = computed(() => {
+  return mapPointGroupProjectGroups.value.some((group) => group.isCurrent)
+})
+
+const mapPointGroupSummaryText = computed(() => {
+  const total = mapPointGroupAssets.value.length
+  const groups = mapPointGroupProjectGroups.value
+
+  if (groups.length === 1) {
+    return `当前位置共有 ${total} 张照片，全部属于：${groups[0].projectName}。`
+  }
+
+  return `当前位置共有 ${total} 张照片，涉及 ${groups.length} 个项目。`
+})
+
+function mapPointGroupStatText(group) {
+  const countText = `${group.assets.length} 张`
+
+  if (!hasCurrentMapPointGroupProject.value) {
+    return `${group.projectName} ${countText}`
+  }
+
+  return `${group.isCurrent ? '当前项目' : '其他项目'}：${group.projectName} ${countText}`
+}
+
 const visibleClusterStats = ref({
   clusters: 0,
   clusterGroups: 0,
@@ -926,22 +993,32 @@ function singleMarkerLabelFromCluster(clusteredFeatures, feature) {
   return asset?.display_index || asset?.id || 1
 }
 
-function clusteredFeatureHasSelected(clusteredFeatures) {
-  if (!selectedAssetId.value || !Array.isArray(clusteredFeatures)) {
+function clusteredFeatureHasSelected(clusteredFeatures, feature) {
+  if (!selectedAssetId.value) {
     return false
   }
 
-  return clusteredFeatures.some((feature) => {
-    return featureAssets(feature).some((asset) => String(asset?.id) === String(selectedAssetId.value))
-  })
+  const assets = Array.isArray(clusteredFeatures) && clusteredFeatures.length > 0
+    ? clusteredFeatures.flatMap((item) => featureAssets(item))
+    : clusteredFeatureAssets(feature)
+
+  return assets.some((asset) => String(asset?.id) === String(selectedAssetId.value))
 }
 
 function assetProjectId(asset) {
   return Number(asset?.display_project_id ?? asset?.project_id ?? 0)
 }
 
+function currentMapProjectIds() {
+  return new Set([
+    Number(currentProjectId.value),
+    Number(selectedPhotoProjectId.value),
+  ].filter((id) => Number.isFinite(id) && id > 0))
+}
+
 function assetBelongsToCurrentProject(asset) {
-  return Boolean(currentProjectId.value) && assetProjectId(asset) === Number(currentProjectId.value)
+  const projectId = assetProjectId(asset)
+  return Boolean(projectId) && currentMapProjectIds().has(projectId)
 }
 
 function clusteredFeatureHasCurrentProject(clusteredFeatures, feature) {
@@ -954,8 +1031,9 @@ function clusteredFeatureHasCurrentProject(clusteredFeatures, feature) {
 
 function markerStyleFunction(feature) {
   const clusteredFeatures = feature.get('features')
-  const count = Array.isArray(clusteredFeatures) ? clusteredFeatures.length : Number(feature.get('point_count') || 1)
-  const selected = clusteredFeatureHasSelected(clusteredFeatures)
+  const assets = clusteredFeatureAssets(feature)
+  const count = assets.length || (Array.isArray(clusteredFeatures) ? clusteredFeatures.length : Number(feature.get('point_count') || 1))
+  const selected = clusteredFeatureHasSelected(clusteredFeatures, feature)
   const current = clusteredFeatureHasCurrentProject(clusteredFeatures, feature)
 
   if (count > 1) {
@@ -6322,30 +6400,63 @@ onBeforeUnmount(() => {
         <div class="preview-header">
           <div>
             <h2>重合点位照片</h2>
-            <p>当前位置共有 {{ mapPointGroupAssets.length }} 张 GPS 坐标相同或极接近的照片。</p>
+            <p>{{ mapPointGroupSummaryText }}</p>
           </div>
 
           <button class="close-btn" @click="closeMapPointGroup">×</button>
         </div>
 
+        <div class="map-point-group-summary">
+          <p>此处显示的是当前地图范围内所有已显示项目的重合照片，不只包含左侧当前照片项目。</p>
+          <div class="map-point-group-stat-list">
+            <span
+              v-for="group in mapPointGroupProjectGroups"
+              :key="group.key"
+              :class="['map-point-group-stat', { 'map-point-group-stat-current': group.isCurrent }]"
+              :title="group.projectName"
+            >
+              {{ mapPointGroupStatText(group) }}
+            </span>
+          </div>
+        </div>
+
         <div class="map-point-group-list">
-          <div
-            v-for="asset in mapPointGroupAssets"
-            :key="asset.id"
-            :class="['map-point-group-item', { 'map-point-group-item-selected': isSelectedAsset(asset) }]"
+          <section
+            v-for="group in mapPointGroupProjectGroups"
+            :key="group.key"
+            class="map-point-project-group"
           >
-            <img v-if="assetThumbUrl(asset)" :src="assetThumbUrl(asset)" :alt="assetFilename(asset)" />
-            <div v-else class="map-point-group-thumb-empty">暂无缩略图</div>
-            <div class="map-point-group-info">
-              <strong>{{ assetFilename(asset) }}</strong>
-              <span>项目：{{ assetProjectName(asset) }}</span>
-              <span>时间：{{ assetDisplayDate(asset) }}</span>
-              <div class="map-point-group-actions">
-                <button class="primary-btn small-btn" @click="openMapPointGroupAsset(asset)">预览</button>
-                <button class="light-btn small-btn" @click="locateMapPointFromGroup(asset)">定位</button>
+            <div class="map-point-project-group-header">
+              <strong :title="group.projectName">{{ group.projectName }}</strong>
+              <span>{{ group.assets.length }} 张</span>
+              <em :class="group.isCurrent ? 'group-current-tag' : 'group-other-tag'">
+                {{ group.isCurrent ? '当前项目' : '其他项目' }}
+              </em>
+            </div>
+
+            <div class="map-point-project-group-list">
+              <div
+                v-for="asset in group.assets"
+                :key="asset.id"
+                :class="['map-point-group-item', { 'map-point-group-item-selected': isSelectedAsset(asset) }]"
+              >
+                <img v-if="assetThumbUrl(asset)" :src="assetThumbUrl(asset)" :alt="assetFilename(asset)" />
+                <div v-else class="map-point-group-thumb-empty">暂无缩略图</div>
+                <div class="map-point-group-info">
+                  <strong>{{ assetFilename(asset) }}</strong>
+                  <span :title="assetProjectName(asset)">
+                    项目：{{ assetProjectName(asset) }}
+                    <em v-if="assetBelongsToCurrentProject(asset)" class="inline-current-tag">当前项目</em>
+                  </span>
+                  <span>时间：{{ assetDisplayDate(asset) }}</span>
+                  <div class="map-point-group-actions">
+                    <button class="primary-btn small-btn" @click="openMapPointGroupAsset(asset)">预览</button>
+                    <button class="light-btn small-btn" @click="locateMapPointFromGroup(asset)">定位</button>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
+          </section>
         </div>
 
         <div class="preview-footer">
