@@ -303,8 +303,37 @@ code {
   border-radius: 0;
 }
 
+.maplibre-basemap {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background: #e5e7eb;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+
+.maplibre-basemap.active {
+  opacity: 1;
+}
+
+.maplibre-basemap .maplibregl-map,
+.maplibre-basemap .maplibregl-canvas-container,
+.maplibre-basemap canvas {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.maplibre-basemap .maplibregl-control-container {
+  pointer-events: none;
+}
+
 .map-shell .map-container,
 .map-container {
+  position: relative;
+  z-index: 1;
   flex: 1 1 auto;
   width: 100%;
   height: 100%;
@@ -314,6 +343,16 @@ code {
   border-radius: 0;
   overflow: hidden;
   background: #e5e7eb;
+}
+
+.map-container.vector-basemap-active,
+.map-container.vector-basemap-active .ol-viewport {
+  background: transparent;
+}
+
+.map-container .ol-overlaycontainer,
+.map-container .ol-overlaycontainer-stopevent {
+  z-index: 10;
 }
 
 .map-card .ol-viewport {
@@ -2333,6 +2372,18 @@ select:focus {
 
 .osm-panel-body > p {
   white-space: pre-line;
+}
+
+.maplibre-layer-error {
+  margin: 0 0 12px;
+  padding: 9px 10px;
+  border: 1px solid #fed7aa;
+  border-radius: 8px;
+  background: #fff7ed;
+  color: #9a3412;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.55;
 }
 
 .osm-layer-option {

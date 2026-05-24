@@ -7,7 +7,6 @@ import View from 'ol/View'
 import TileLayer from 'ol/layer/Tile'
 import VectorLayer from 'ol/layer/Vector'
 import OSM from 'ol/source/OSM'
-import XYZ from 'ol/source/XYZ'
 import VectorSource from 'ol/source/Vector'
 import ClusterSource from 'ol/source/Cluster'
 import { fromLonLat, toLonLat } from 'ol/proj'
@@ -16,6 +15,7 @@ import Point from 'ol/geom/Point'
 import { boundingExtent, containsCoordinate } from 'ol/extent'
 import { Fill, Icon, Stroke, Style, Text } from 'ol/style'
 import ScaleLine from 'ol/control/ScaleLine'
+import { unByKey } from 'ol/Observable'
 
 const APP_VERSION = '0.3.27'
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
@@ -37,6 +37,7 @@ const currentRoutePath = computed(() => {
 const isDiagnosticsPage = computed(() => currentRoutePath.value === '/diagnostics')
 
 const mapTarget = ref(null)
+const maplibreTarget = ref(null)
 let mapInstance = null
 let mapMarkerSource = null
 let mapClusterSource = null
@@ -45,6 +46,14 @@ let mapBaseLayer = null
 let manualGpsSource = null
 let manualGpsLayer = null
 let mapClickReady = false
+let maplibreInstance = null
+let maplibreLoaderPromise = null
+let maplibreSyncFrame = null
+let maplibreSyncEventKeys = []
+let maplibreLoadSerial = 0
+let maplibreLoadTimeout = null
+let vectorMapDestroying = false
+let maplibreSyncDebugCount = 0
 
 
 const projects = ref([])
@@ -151,15 +160,36 @@ const mapSearchKeyword = ref('')
 const mapUiPanel = ref(null)
 const mapUiMessage = ref('')
 const BASEMAP_STORAGE_KEY = 'photo-map-base-layer'
+const MAPLIBRE_SCRIPT_ID = 'photo-map-maplibre-script'
+const MAPLIBRE_CSS_ID = 'photo-map-maplibre-css'
+const MAPLIBRE_SCRIPT_URL = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js'
+const MAPLIBRE_CSS_URL = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css'
+const MAPLIBRE_LOAD_TIMEOUT_MS = 8000
+const MAPLIBRE_ZOOM_OFFSET = -1
+const MAPLIBRE_SYNC_DEBUG_LIMIT = 40
 
 const basemapOptions = [
-  { key: 'standard', name: '标准地图', note: '当前默认 OpenStreetMap 底图。' },
-  { key: 'positron', name: '清爽地图', note: '浅色底图，适合查看点位和后续打印。' },
-  { key: 'voyager', name: '详细地图', note: '道路和地名更清楚，适合现场查看。' },
+  { key: 'standard', name: '标准地图', note: '当前默认 OpenStreetMap 底图，兼容兜底。' },
+  {
+    key: 'vector-colorful',
+    name: '工程彩色图',
+    note: '彩色矢量底图，道路、水系、建筑轮廓较清楚，适合现场查看。',
+    styleUrl: 'https://vector.openstreetmap.org/styles/shortbread/colorful.json',
+  },
+  {
+    key: 'vector-territory',
+    name: '工程浅色图',
+    note: '浅色矢量底图，适合叠加点位、编号和后续打印输出。',
+    styleUrl: 'https://www.arcgis.com/sharing/rest/content/items/1c365daf37a744fbad748b67aa69dac8/resources/styles/root.json',
+  },
 ]
 
 function isBasemapKey(value) {
   return basemapOptions.some((option) => option.key === value)
+}
+
+function isVectorBasemapKey(value) {
+  return value === 'vector-colorful' || value === 'vector-territory'
 }
 
 function loadStoredBasemapKey() {
@@ -172,6 +202,13 @@ function loadStoredBasemapKey() {
 }
 
 const activeBasemap = ref(loadStoredBasemapKey())
+const isVectorBasemapActive = computed(() => isVectorBasemapKey(activeBasemap.value))
+const maplibreErrorMessage = ref('')
+const vectorMapInitializing = ref(false)
+const vectorMapLoaded = ref(false)
+const vectorMapFailed = ref(false)
+const vectorMapFallbackTriggered = ref(false)
+const currentVectorBasemapKey = ref(null)
 const currentPageUrl = computed(() => window.location.href)
 
 const fileInputRef = ref(null)
@@ -1636,10 +1673,12 @@ function refreshMapSize() {
 
   requestAnimationFrame(() => {
     mapInstance?.updateSize()
+    scheduleMaplibreSync()
   })
 
   setTimeout(() => {
     mapInstance?.updateSize()
+    scheduleMaplibreSync()
   }, 120)
 }
 
@@ -1671,6 +1710,7 @@ function refreshMapSizeWhileResizing() {
   sidebarResizeFrame = requestAnimationFrame(() => {
     sidebarResizeFrame = null
     mapInstance?.updateSize()
+    scheduleMaplibreSync()
   })
 }
 
@@ -2840,42 +2880,31 @@ function closeMapPanel() {
   mapUiPanel.value = null
 }
 
-function createBasemapSource(key) {
-  if (key === 'positron') {
-    return new XYZ({
-      urls: [
-        'https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
-        'https://b.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
-        'https://c.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
-        'https://d.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
-      ],
-      crossOrigin: 'anonymous',
-      attributions: [
-        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-        '&copy; <a href="https://carto.com/attributions">CARTO</a>',
-      ],
-    })
+function maplibreDebug(message, payload = undefined) {
+  if (payload === undefined) {
+    console.log(`[MapLibreDebug] ${message}`)
+    return
   }
 
-  if (key === 'voyager') {
-    return new XYZ({
-      urls: [
-        'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-        'https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-        'https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-        'https://d.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
-      ],
-      crossOrigin: 'anonymous',
-      attributions: [
-        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-        '&copy; <a href="https://carto.com/attributions">CARTO</a>',
-      ],
-    })
+  console.log(`[MapLibreDebug] ${message}`, payload)
+}
+
+function maplibreDebugError(message, payload = undefined) {
+  if (payload === undefined) {
+    console.error(`[MapLibreDebug] ${message}`)
+    return
   }
 
-  return new OSM({
-    crossOrigin: 'anonymous',
-  })
+  console.error(`[MapLibreDebug] ${message}`, payload)
+}
+
+function maplibreDebugWarn(message, payload = undefined) {
+  if (payload === undefined) {
+    console.warn(`[MapLibreDebug] ${message}`)
+    return
+  }
+
+  console.warn(`[MapLibreDebug] ${message}`, payload)
 }
 
 function saveBasemapKey(key) {
@@ -2886,16 +2915,813 @@ function saveBasemapKey(key) {
   }
 }
 
-function setBasemap(key, options = {}) {
-  const item = basemapOptions.find((option) => option.key === key) || basemapOptions[0]
-  activeBasemap.value = item.key
+function maplibreContainerSnapshot() {
+  const container = maplibreTarget.value
+  const containerRect = container?.getBoundingClientRect()
+  const canvas = maplibreInstance?.getCanvas?.()
+  const canvasRect = canvas?.getBoundingClientRect?.()
+  const view = currentMaplibreView()
+  const style = maplibreInstance?.getStyle?.()
+  const sources = style?.sources ? Object.keys(style.sources) : []
+  const layers = Array.isArray(style?.layers) ? style.layers : []
 
-  if (mapBaseLayer) {
-    mapBaseLayer.setSource(createBasemapSource(item.key))
+  return {
+    activeBasemap: activeBasemap.value,
+    currentVectorBasemapKey: currentVectorBasemapKey.value,
+    vectorMapInitializing: vectorMapInitializing.value,
+    vectorMapLoaded: vectorMapLoaded.value,
+    vectorMapFailed: vectorMapFailed.value,
+    vectorMapFallbackTriggered: vectorMapFallbackTriggered.value,
+    vectorMapDestroying,
+    containerExists: Boolean(container),
+    containerWidth: Math.round(containerRect?.width || 0),
+    containerHeight: Math.round(containerRect?.height || 0),
+    canvasExists: Boolean(canvas),
+    canvasWidth: Math.round(canvasRect?.width || canvas?.width || 0),
+    canvasHeight: Math.round(canvasRect?.height || canvas?.height || 0),
+    center: view.center,
+    zoom: view.zoom,
+    openLayersZoom: view.openLayersZoom,
+    maplibreZoomOffset: MAPLIBRE_ZOOM_OFFSET,
+    hasStyle: Boolean(style),
+    sourceCount: sources.length,
+    sources,
+    layerCount: layers.length,
+    loaded: Boolean(maplibreInstance?.loaded?.()),
+    styleLoaded: Boolean(maplibreInstance?.isStyleLoaded?.()),
+  }
+}
+
+function logMaplibreSnapshot(label) {
+  maplibreDebug(label, maplibreContainerSnapshot())
+}
+
+function ensureMaplibreCss() {
+  if (document.getElementById(MAPLIBRE_CSS_ID)) {
+    return
   }
 
-  if (options.persist !== false) {
-    saveBasemapKey(item.key)
+  const link = document.createElement('link')
+  link.id = MAPLIBRE_CSS_ID
+  link.rel = 'stylesheet'
+  link.href = MAPLIBRE_CSS_URL
+  document.head.appendChild(link)
+}
+
+function loadMaplibre() {
+  maplibreDebug('loader requested', {
+    hasGlobal: Boolean(window.maplibregl),
+    hasPendingPromise: Boolean(maplibreLoaderPromise),
+    scriptUrl: MAPLIBRE_SCRIPT_URL,
+    cssUrl: MAPLIBRE_CSS_URL,
+  })
+
+  if (window.maplibregl) {
+    maplibreDebug('global already available')
+    return Promise.resolve(window.maplibregl)
+  }
+
+  if (maplibreLoaderPromise) {
+    return maplibreLoaderPromise
+  }
+
+  ensureMaplibreCss()
+  maplibreDebug('script load start')
+
+  maplibreLoaderPromise = new Promise((resolve, reject) => {
+    const existing = document.getElementById(MAPLIBRE_SCRIPT_ID)
+
+    if (existing) {
+      existing.addEventListener('load', () => {
+        if (window.maplibregl) {
+          resolve(window.maplibregl)
+        } else {
+          reject(new Error('MapLibre global is unavailable.'))
+        }
+      }, { once: true })
+      existing.addEventListener('error', reject, { once: true })
+      return
+    }
+
+    const script = document.createElement('script')
+    script.id = MAPLIBRE_SCRIPT_ID
+    script.src = MAPLIBRE_SCRIPT_URL
+    script.async = true
+    script.onload = () => {
+      if (window.maplibregl) {
+        maplibreDebug('script load success')
+        resolve(window.maplibregl)
+      } else {
+        reject(new Error('MapLibre global is unavailable.'))
+      }
+    }
+    script.onerror = () => {
+      maplibreDebugError('script load failed')
+      reject(new Error('MapLibre script failed to load.'))
+    }
+    document.head.appendChild(script)
+  }).catch((error) => {
+    maplibreLoaderPromise = null
+    throw error
+  })
+
+  return maplibreLoaderPromise
+}
+
+function maplibreStyleUrl(key) {
+  const item = basemapOptions.find((option) => option.key === key)
+  return item?.styleUrl || basemapOptions[1].styleUrl
+}
+
+function maplibreStyleSummary(styleJson) {
+  const sourceEntries = Object.entries(styleJson?.sources || {})
+  return {
+    version: styleJson?.version,
+    sourceCount: sourceEntries.length,
+    sources: sourceEntries.map(([id, source]) => ({
+      id,
+      type: source?.type,
+      url: source?.url || null,
+      tiles: Array.isArray(source?.tiles) ? source.tiles.slice(0, 3) : [],
+      minzoom: source?.minzoom,
+      maxzoom: source?.maxzoom,
+    })),
+    layerCount: Array.isArray(styleJson?.layers) ? styleJson.layers.length : 0,
+    hasGlyphs: Boolean(styleJson?.glyphs),
+    glyphs: styleJson?.glyphs || null,
+    hasSprite: Boolean(styleJson?.sprite),
+    sprite: styleJson?.sprite || null,
+  }
+}
+
+function firstTileProbeUrl(styleJson) {
+  const source = Object.values(styleJson?.sources || {}).find((item) => Array.isArray(item?.tiles) && item.tiles.length > 0)
+  const template = source?.tiles?.[0]
+
+  if (!template || /\{bbox/i.test(template)) {
+    return null
+  }
+
+  return template
+    .replace(/\{z\}/g, '0')
+    .replace(/\{x\}/g, '0')
+    .replace(/\{y\}/g, '0')
+}
+
+async function probeMaplibreTile(styleJson) {
+  const tileUrl = firstTileProbeUrl(styleJson)
+
+  if (!tileUrl) {
+    maplibreDebug('tile probe skipped', {
+      reason: 'no direct {z}/{x}/{y} tile template found',
+    })
+    return
+  }
+
+  maplibreDebug('tile probe start', { tileUrl })
+
+  try {
+    const response = await fetch(tileUrl)
+    maplibreDebug('tile probe response', {
+      tileUrl,
+      ok: response.ok,
+      status: response.status,
+      contentType: response.headers.get('content-type'),
+      corsVisible: response.type,
+    })
+  } catch (error) {
+    maplibreDebugError('tile probe failed', {
+      tileUrl,
+      error,
+    })
+  }
+}
+
+async function fetchMaplibreStyleForDiagnostics(styleUrl) {
+  maplibreDebug('style fetch start', { styleUrl })
+  const response = await fetch(styleUrl, { cache: 'no-cache' })
+  maplibreDebug('style fetch response', {
+    styleUrl,
+    ok: response.ok,
+    status: response.status,
+    statusText: response.statusText,
+    contentType: response.headers.get('content-type'),
+    corsVisible: response.type,
+  })
+
+  if (!response.ok) {
+    throw new Error(`Style fetch failed: ${response.status} ${response.statusText}`)
+  }
+
+  const styleJson = await response.json()
+  const summary = maplibreStyleSummary(styleJson)
+  maplibreDebug('style json parsed', summary)
+
+  if (!styleJson || Number(styleJson.version) !== 8) {
+    throw new Error(`Style is not a MapLibre style v8 document. version=${styleJson?.version}`)
+  }
+
+  if (!summary.sourceCount) {
+    throw new Error('Style has no sources.')
+  }
+
+  if (!summary.layerCount) {
+    throw new Error('Style has no layers.')
+  }
+
+  probeMaplibreTile(styleJson)
+  return styleJson
+}
+
+function openLayersZoomToMaplibreZoom(zoom) {
+  const safeZoom = Number.isFinite(zoom) ? zoom : 10
+  return Math.max(0, safeZoom + MAPLIBRE_ZOOM_OFFSET)
+}
+
+function currentMaplibreView() {
+  const view = mapInstance?.getView()
+  const center = view?.getCenter()
+  const zoom = view?.getZoom()
+  const [longitude, latitude] = center ? toLonLat(center) : [113.3077, 33.735]
+  const openLayersZoom = Number.isFinite(zoom) ? zoom : 10
+
+  return {
+    center: [longitude, latitude],
+    openLayersZoom,
+    zoom: openLayersZoomToMaplibreZoom(openLayersZoom),
+  }
+}
+
+function logMaplibrePixelDelta(reason, view) {
+  if (!maplibreInstance || !mapInstance || maplibreSyncDebugCount >= MAPLIBRE_SYNC_DEBUG_LIMIT) {
+    return
+  }
+
+  const samples = (mapAssets.value || [])
+    .filter((asset) => isValidMapAsset(asset))
+    .slice(0, 3)
+
+  if (samples.length === 0) {
+    return
+  }
+
+  maplibreSyncDebugCount += 1
+  const deltas = samples.map((asset) => {
+    const latitude = parseCoordinate(asset.latitude)
+    const longitude = parseCoordinate(asset.longitude)
+    const coordinate = fromLonLat([longitude, latitude])
+    const openLayersPoint = mapInstance.getPixelFromCoordinate(coordinate)
+    const maplibrePoint = maplibreInstance.project([longitude, latitude])
+
+    return {
+      assetId: asset.id,
+      openLayersPoint,
+      maplibrePoint: maplibrePoint ? [maplibrePoint.x, maplibrePoint.y] : null,
+      dx: openLayersPoint && maplibrePoint ? Number((maplibrePoint.x - openLayersPoint[0]).toFixed(2)) : null,
+      dy: openLayersPoint && maplibrePoint ? Number((maplibrePoint.y - openLayersPoint[1]).toFixed(2)) : null,
+    }
+  })
+
+  const openLayersSize = mapInstance.getSize?.() || []
+  const maplibreCanvas = maplibreInstance.getCanvas?.()
+  console.log('[MapLibreSyncDebug] pixel delta', {
+    reason,
+    openLayersZoom: view.openLayersZoom,
+    maplibreZoom: maplibreInstance.getZoom?.(),
+    targetMaplibreZoom: view.zoom,
+    zoomOffset: MAPLIBRE_ZOOM_OFFSET,
+    openLayersCenter: view.center,
+    maplibreCenter: maplibreInstance.getCenter?.()?.toArray?.(),
+    openLayersSize,
+    maplibreCanvasSize: [maplibreCanvas?.clientWidth || 0, maplibreCanvas?.clientHeight || 0],
+    deltas,
+  })
+}
+
+function syncMaplibreToOpenLayers(reason = 'sync') {
+  if (!maplibreInstance || !mapInstance || (!isVectorBasemapKey(activeBasemap.value) && !currentVectorBasemapKey.value)) {
+    return
+  }
+
+  const view = currentMaplibreView()
+  try {
+    maplibreInstance.resize()
+    maplibreInstance.jumpTo({
+      center: view.center,
+      zoom: view.zoom,
+      bearing: 0,
+      pitch: 0,
+    })
+    logMaplibrePixelDelta(reason, view)
+  } catch (error) {
+    console.error('MapLibre vector basemap sync failed.', error)
+  }
+}
+
+function scheduleMaplibreSync(reason = 'scheduled') {
+  if (maplibreSyncFrame) {
+    return
+  }
+
+  maplibreSyncFrame = requestAnimationFrame(() => {
+    maplibreSyncFrame = null
+    syncMaplibreToOpenLayers(reason)
+  })
+}
+
+function bindMaplibreSyncEvents() {
+  if (!mapInstance || maplibreSyncEventKeys.length > 0) {
+    return
+  }
+
+  const view = mapInstance.getView()
+  maplibreSyncEventKeys = [
+    view.on('change:center', () => scheduleMaplibreSync('view-change-center')),
+    view.on('change:resolution', () => scheduleMaplibreSync('view-change-resolution')),
+    view.on('change:rotation', () => scheduleMaplibreSync('view-change-rotation')),
+    mapInstance.on('movestart', () => syncMaplibreToOpenLayers('movestart')),
+    mapInstance.on('postrender', () => scheduleMaplibreSync('postrender')),
+    mapInstance.on('moveend', () => syncMaplibreToOpenLayers('moveend')),
+    mapInstance.on('change:size', () => scheduleMaplibreSync('change-size')),
+  ]
+}
+
+function unbindMaplibreSyncEvents() {
+  if (maplibreSyncEventKeys.length > 0) {
+    unByKey(maplibreSyncEventKeys)
+    maplibreSyncEventKeys = []
+  }
+
+  if (maplibreLoadTimeout) {
+    clearTimeout(maplibreLoadTimeout)
+    maplibreLoadTimeout = null
+  }
+
+  if (maplibreSyncFrame) {
+    cancelAnimationFrame(maplibreSyncFrame)
+    maplibreSyncFrame = null
+  }
+}
+
+function destroyMaplibreBasemap() {
+  maplibreLoadSerial += 1
+  unbindMaplibreSyncEvents()
+  maplibreDebug('destroy vector basemap')
+  vectorMapDestroying = true
+  vectorMapInitializing.value = false
+  vectorMapLoaded.value = false
+  currentVectorBasemapKey.value = null
+
+  if (maplibreInstance) {
+    try {
+      maplibreInstance.remove()
+    } catch (error) {
+      console.error('MapLibre vector basemap cleanup failed.', error)
+    }
+    maplibreInstance = null
+  }
+
+  if (maplibreTarget.value) {
+    maplibreTarget.value.innerHTML = ''
+  }
+
+  window.setTimeout(() => {
+    vectorMapDestroying = false
+  }, 250)
+}
+
+function fallbackToStandardBasemap(reason, error = null) {
+  if (vectorMapFallbackTriggered.value) {
+    maplibreDebugWarn('fallback skipped because it has already been triggered', {
+      reason,
+      error,
+      snapshot: maplibreContainerSnapshot(),
+    })
+    return
+  }
+
+  vectorMapFallbackTriggered.value = true
+  vectorMapInitializing.value = false
+  vectorMapLoaded.value = false
+  vectorMapFailed.value = true
+  maplibreDebugError('fallback to standard map', {
+    reason,
+    error,
+    snapshot: maplibreContainerSnapshot(),
+  })
+
+  maplibreErrorMessage.value = '矢量底图加载失败，已自动回退标准地图。请查看浏览器控制台 [MapLibreDebug] 日志。'
+  activeBasemap.value = 'standard'
+  saveBasemapKey('standard')
+  destroyMaplibreBasemap()
+
+  if (mapBaseLayer) {
+    mapBaseLayer.setVisible(true)
+  }
+}
+
+function maplibreErrorDetail(event) {
+  const error = event?.error || event || {}
+  const message = String(error?.message || event?.message || '')
+
+  return {
+    error,
+    name: error?.name || event?.name || '',
+    message,
+    status: error?.status || event?.status || '',
+    statusCode: error?.statusCode || event?.statusCode || '',
+    url: error?.url || event?.url || error?.request?.url || '',
+    sourceId: event?.sourceId || '',
+    tile: event?.tile || null,
+    tileState: event?.tile?.state || '',
+    targetType: event?.target?.constructor?.name || '',
+    currentVectorBasemapKey: currentVectorBasemapKey.value,
+    vectorMapInitializing: vectorMapInitializing.value,
+    vectorMapLoaded: vectorMapLoaded.value,
+    vectorMapFailed: vectorMapFailed.value,
+    vectorMapFallbackTriggered: vectorMapFallbackTriggered.value,
+    vectorMapDestroying,
+    activeBasemap: activeBasemap.value,
+  }
+}
+
+function isAbortLikeMaplibreError(detail) {
+  const text = `${detail.name} ${detail.message}`.toLowerCase()
+  return text.includes('abort') || text.includes('aborted') || text.includes('canceled') || text.includes('cancelled')
+}
+
+function isResourceMaplibreError(detail) {
+  const text = `${detail.message} ${detail.url} ${detail.sourceId}`.toLowerCase()
+  return Boolean(detail.tile)
+    || text.includes('tile')
+    || text.includes('glyph')
+    || text.includes('sprite')
+    || text.includes('.pbf')
+    || text.includes('.mvt')
+}
+
+function isFatalMapLibreError(detail) {
+  if (vectorMapDestroying || vectorMapFallbackTriggered.value || isAbortLikeMaplibreError(detail)) {
+    return false
+  }
+
+  if (vectorMapLoaded.value) {
+    return false
+  }
+
+  const status = Number(detail.status || detail.statusCode || 0)
+  if ([401, 403, 404].includes(status) && !isResourceMaplibreError(detail)) {
+    return true
+  }
+
+  if (isResourceMaplibreError(detail)) {
+    return false
+  }
+
+  return vectorMapInitializing.value
+}
+
+function handleMaplibreError(event) {
+  const detail = maplibreErrorDetail(event)
+  const fatal = isFatalMapLibreError(detail)
+  const payload = {
+    ...detail,
+    fatal,
+    snapshot: maplibreContainerSnapshot(),
+  }
+
+  if (!fatal) {
+    maplibreDebugWarn('non-fatal error event detail', payload)
+    return false
+  }
+
+  maplibreDebugError('fatal error event detail', payload)
+
+  if (currentVectorBasemapKey.value) {
+    fallbackToStandardBasemap('MapLibre fatal error event', detail.error)
+  }
+
+  return fatal
+}
+
+function createMaplibreDiagnosticStyle() {
+  return {
+    version: 8,
+    sources: {
+      diagnosticShortbread: {
+        type: 'vector',
+        tiles: ['https://vector.openstreetmap.org/shortbread_v1/{z}/{x}/{y}.mvt'],
+        minzoom: 0,
+        maxzoom: 14,
+      },
+    },
+    layers: [
+      {
+        id: 'diagnostic-background',
+        type: 'background',
+        paint: {
+          'background-color': '#dbeafe',
+        },
+      },
+    ],
+  }
+}
+
+function runMaplibreMinimalDiagnostic(maplibregl, reason) {
+  if (!maplibregl || !document?.body) {
+    return
+  }
+
+  const container = document.createElement('div')
+  container.style.cssText = 'position:fixed;left:-10000px;top:-10000px;width:256px;height:256px;pointer-events:none;'
+  document.body.appendChild(container)
+  maplibreDebug('minimal style diagnostic start', { reason })
+
+  let diagnosticMap = null
+  let settled = false
+  const cleanup = () => {
+    try {
+      diagnosticMap?.remove()
+    } catch (error) {
+      maplibreDebugError('minimal style diagnostic cleanup failed', error)
+    }
+    container.remove()
+  }
+
+  const timer = window.setTimeout(() => {
+    if (settled) {
+      return
+    }
+
+    settled = true
+    maplibreDebugError('minimal style diagnostic timeout')
+    cleanup()
+  }, 4000)
+
+  try {
+    diagnosticMap = new maplibregl.Map({
+      container,
+      style: createMaplibreDiagnosticStyle(),
+      center: [113.3077, 33.735],
+      zoom: 3,
+      interactive: false,
+      attributionControl: false,
+    })
+    diagnosticMap.on('load', () => {
+      if (settled) {
+        return
+      }
+
+      settled = true
+      window.clearTimeout(timer)
+      const canvas = diagnosticMap.getCanvas?.()
+      maplibreDebug('minimal style diagnostic success', {
+        canvasWidth: canvas?.width || 0,
+        canvasHeight: canvas?.height || 0,
+        styleLoaded: diagnosticMap.isStyleLoaded?.(),
+      })
+      cleanup()
+    })
+    diagnosticMap.on('error', (event) => {
+      maplibreDebugError('minimal style diagnostic error', event?.error || event)
+    })
+  } catch (error) {
+    settled = true
+    window.clearTimeout(timer)
+    maplibreDebugError('minimal style diagnostic threw', error)
+    cleanup()
+  }
+}
+
+function disableMaplibreInteractions(maplibreMap) {
+  if (!maplibreMap) {
+    return
+  }
+
+  const handlers = [
+    'dragPan',
+    'scrollZoom',
+    'boxZoom',
+    'doubleClickZoom',
+    'keyboard',
+    'touchZoomRotate',
+    'dragRotate',
+    'touchPitch',
+  ]
+
+  for (const handler of handlers) {
+    try {
+      maplibreMap[handler]?.disable?.()
+    } catch (error) {
+      maplibreDebugWarn('disable interaction failed', {
+        handler,
+        error,
+      })
+    }
+  }
+}
+
+async function activateMaplibreBasemap(key, options = {}) {
+  if (!mapInstance || !maplibreTarget.value) {
+    fallbackToStandardBasemap('MapLibre container or OpenLayers map is unavailable.')
+    return
+  }
+
+  const serial = ++maplibreLoadSerial
+  const item = basemapOptions.find((option) => option.key === key)
+  const style = maplibreStyleUrl(key)
+  const containerRect = maplibreTarget.value.getBoundingClientRect()
+  const view = currentMaplibreView()
+  let sawStyleData = false
+  let sawLoad = false
+  let sawTileData = false
+  let sourceDataLogCount = 0
+
+  vectorMapDestroying = false
+  vectorMapInitializing.value = true
+  vectorMapLoaded.value = false
+  vectorMapFailed.value = false
+  vectorMapFallbackTriggered.value = false
+  currentVectorBasemapKey.value = key
+  maplibreSyncDebugCount = 0
+  maplibreErrorMessage.value = ''
+  maplibreDebug('init start', {
+    key,
+    name: item?.name,
+    styleUrl: style,
+    center: view.center,
+    zoom: view.zoom,
+    containerExists: Boolean(maplibreTarget.value),
+    containerWidth: Math.round(containerRect.width || 0),
+    containerHeight: Math.round(containerRect.height || 0),
+  })
+
+  if (!containerRect.width || !containerRect.height) {
+    fallbackToStandardBasemap('MapLibre container size is 0.')
+    return
+  }
+
+  try {
+    const maplibregl = await loadMaplibre()
+
+    if (serial !== maplibreLoadSerial || currentVectorBasemapKey.value !== key) {
+      return
+    }
+
+    await fetchMaplibreStyleForDiagnostics(style)
+
+    if (serial !== maplibreLoadSerial || currentVectorBasemapKey.value !== key) {
+      return
+    }
+
+    if (maplibreInstance) {
+      unbindMaplibreSyncEvents()
+      vectorMapDestroying = true
+      try {
+        maplibreInstance.remove()
+      } catch (error) {
+        maplibreDebugError('remove previous vector basemap failed', error)
+      }
+      vectorMapDestroying = false
+      maplibreInstance = null
+      maplibreTarget.value.innerHTML = ''
+    }
+
+    maplibreLoadTimeout = window.setTimeout(() => {
+      if (serial !== maplibreLoadSerial || currentVectorBasemapKey.value !== key) {
+        return
+      }
+
+      fallbackToStandardBasemap('MapLibre load timeout after 8 seconds.', {
+        sawStyleData,
+        sawLoad,
+        sawTileData,
+        snapshot: maplibreContainerSnapshot(),
+      })
+    }, MAPLIBRE_LOAD_TIMEOUT_MS)
+
+    maplibreDebug('map constructor start', { key, style })
+    maplibreInstance = new maplibregl.Map({
+      container: maplibreTarget.value,
+      style,
+      center: view.center,
+      zoom: view.zoom,
+      minZoom: 0,
+      maxZoom: 20,
+      interactive: false,
+      attributionControl: true,
+      bearing: 0,
+      pitch: 0,
+      renderWorldCopies: false,
+    })
+    disableMaplibreInteractions(maplibreInstance)
+
+    maplibreInstance.on('styledata', () => {
+      sawStyleData = true
+      logMaplibreSnapshot('styledata event')
+    })
+    maplibreInstance.on('sourcedata', (event) => {
+      if (event?.sourceDataType === 'content' || event?.isSourceLoaded) {
+        sawTileData = true
+      }
+
+      if (sourceDataLogCount < 16) {
+        sourceDataLogCount += 1
+        maplibreDebug('sourcedata event', {
+          sourceId: event?.sourceId,
+          sourceDataType: event?.sourceDataType,
+          isSourceLoaded: event?.isSourceLoaded,
+          hasTile: Boolean(event?.tile),
+          tileState: event?.tile?.state,
+          coord: event?.coord,
+        })
+      }
+    })
+    maplibreInstance.on('load', () => {
+      sawLoad = true
+      if (maplibreLoadTimeout) {
+        clearTimeout(maplibreLoadTimeout)
+        maplibreLoadTimeout = null
+      }
+
+      const snapshot = maplibreContainerSnapshot()
+      maplibreDebug('load event', snapshot)
+
+      if (!snapshot.canvasWidth || !snapshot.canvasHeight) {
+        fallbackToStandardBasemap('MapLibre canvas size is 0 after load.', snapshot)
+        return
+      }
+
+      vectorMapInitializing.value = false
+      vectorMapLoaded.value = true
+      vectorMapFailed.value = false
+      vectorMapFallbackTriggered.value = false
+      currentVectorBasemapKey.value = key
+      activeBasemap.value = key
+      if (mapBaseLayer) {
+        mapBaseLayer.setVisible(false)
+      }
+
+      if (options.persist !== false) {
+        saveBasemapKey(key)
+      }
+
+      maplibreErrorMessage.value = ''
+      logMaplibreSnapshot('init success')
+      syncMaplibreToOpenLayers('basemap-loaded')
+    })
+    maplibreInstance.on('error', (event) => {
+      const fatal = handleMaplibreError(event)
+      if (fatal) {
+        runMaplibreMinimalDiagnostic(maplibregl, 'MapLibre fatal error event')
+      }
+    })
+
+    bindMaplibreSyncEvents()
+    scheduleMaplibreSync('basemap-created')
+  } catch (error) {
+    const maplibregl = window.maplibregl
+    if (maplibregl) {
+      runMaplibreMinimalDiagnostic(maplibregl, 'external style activation failed')
+    }
+    maplibreDebugError('init failed', {
+      key,
+      style,
+      error,
+      snapshot: maplibreContainerSnapshot(),
+    })
+
+    if (serial === maplibreLoadSerial && currentVectorBasemapKey.value === key) {
+      fallbackToStandardBasemap('MapLibre init failed.', error)
+    }
+  }
+}
+
+function setBasemap(key, options = {}) {
+  const item = basemapOptions.find((option) => option.key === key) || basemapOptions[0]
+  maplibreDebug('select basemap', {
+    requestedKey: key,
+    selectedKey: item.key,
+    isVector: isVectorBasemapKey(item.key),
+    persist: options.persist !== false,
+  })
+  if (isVectorBasemapKey(item.key)) {
+    activateMaplibreBasemap(item.key, options)
+  } else {
+    activeBasemap.value = item.key
+    maplibreErrorMessage.value = ''
+    vectorMapInitializing.value = false
+    vectorMapLoaded.value = false
+    vectorMapFailed.value = false
+    vectorMapFallbackTriggered.value = false
+    destroyMaplibreBasemap()
+    if (mapBaseLayer) {
+      mapBaseLayer.setVisible(true)
+    }
+
+    if (options.persist !== false) {
+      saveBasemapKey(item.key)
+    }
   }
 }
 
@@ -2909,12 +3735,15 @@ function initMap() {
     ensureMapMarkerLayer()
     ensureManualGpsLayer()
     updateMapMarkers(false)
+    setBasemap(activeBasemap.value, { persist: false })
     refreshMapSize()
     return
   }
 
   mapBaseLayer = new TileLayer({
-    source: createBasemapSource(activeBasemap.value),
+    source: new OSM({
+      crossOrigin: 'anonymous',
+    }),
   })
 
   mapInstance = new Map({
@@ -2937,6 +3766,7 @@ function initMap() {
   ensureManualGpsLayer()
   setupMapClickHandler()
   updateMapMarkers(false)
+  setBasemap(activeBasemap.value, { persist: false })
   refreshMapSize()
 }
 
@@ -2946,6 +3776,7 @@ function detachMap() {
   }
 
   mapInstance.setTarget(undefined)
+  destroyMaplibreBasemap()
 }
 
 async function restoreHomeMap() {
@@ -5443,6 +6274,8 @@ onBeforeUnmount(() => {
     mapClusterSource.clear()
   }
 
+  destroyMaplibreBasemap()
+
   if (mapInstance) {
     mapInstance.setTarget(null)
     mapInstance = null
@@ -6384,6 +7217,9 @@ onBeforeUnmount(() => {
               </div>
 
               <div v-if="mapUiPanel === 'layers'" class="osm-panel-body">
+                <p v-if="maplibreErrorMessage" class="maplibre-layer-error">
+                  {{ maplibreErrorMessage }}
+                </p>
                 <button
                   v-for="item in basemapOptions"
                   :key="item.key"
@@ -6428,7 +7264,15 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div ref="mapTarget" class="map-container"></div>
+            <div
+              ref="maplibreTarget"
+              :class="['maplibre-basemap', { active: isVectorBasemapActive }]"
+              aria-hidden="true"
+            ></div>
+            <div
+              ref="mapTarget"
+              :class="['map-container', { 'vector-basemap-active': isVectorBasemapActive }]"
+            ></div>
           </div>
         </div>
       </section>
