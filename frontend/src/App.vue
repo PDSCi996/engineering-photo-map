@@ -20,6 +20,8 @@ const APP_VERSION = '0.3.27'
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
 const SINGLE_ASSET_FOCUS_ZOOM = 17
 const REMARK_DIALOG_STORAGE_KEY = 'photo-map-remark-dialog-position'
+const ASSET_OPERATION_RECORDS_STORAGE_KEY = 'photo-map-asset-operation-records'
+const ASSET_OPERATION_RECORD_LIMIT = 200
 const REMARK_DIALOG_MARGIN = 8
 const REMARK_DIALOG_MIN_TOP = 88
 const REMARK_DIALOG_DEFAULT_WIDTH = 480
@@ -115,6 +117,9 @@ const assetMoveTarget = ref(null)
 const assetMoveTargetProjectId = ref(null)
 const assetMoveRunning = ref(false)
 const assetMoveMessage = ref('')
+const assetOperationRecords = ref([])
+const assetOperationLogOpen = ref(false)
+const assetOperationClearDialogOpen = ref(false)
 
 const manualGpsAsset = ref(null)
 const manualGpsDraft = ref(null)
@@ -455,6 +460,105 @@ function closeProjectLogDialog() {
 
 function clearProjectOperationLogs() {
   projectOperationLogs.value = []
+}
+
+function projectNameById(projectId, fallback = '未知项目') {
+  const numericId = Number(projectId)
+  return projects.value.find((project) => Number(project.id) === numericId)?.name || fallback
+}
+
+function normalizeAssetOperationRecord(record) {
+  if (!record || typeof record !== 'object') {
+    return null
+  }
+
+  const id = String(record.id || `${Date.now()}-${Math.random().toString(36).slice(2)}`)
+  const time = record.time || new Date().toISOString()
+  const type = String(record.type || '').trim()
+  const filename = String(record.filename || '').trim()
+  const projectName = String(record.projectName || '').trim()
+  const description = String(record.description || '').trim()
+
+  if (!type || !description) {
+    return null
+  }
+
+  return {
+    id,
+    time,
+    type,
+    filename,
+    projectName,
+    description,
+    extra: record.extra ? String(record.extra) : '',
+  }
+}
+
+function loadAssetOperationRecords() {
+  try {
+    const raw = window.localStorage.getItem(ASSET_OPERATION_RECORDS_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    assetOperationRecords.value = Array.isArray(parsed)
+      ? parsed
+        .map((record) => normalizeAssetOperationRecord(record))
+        .filter(Boolean)
+        .slice(0, ASSET_OPERATION_RECORD_LIMIT)
+      : []
+  } catch {
+    assetOperationRecords.value = []
+  }
+}
+
+function saveAssetOperationRecords() {
+  try {
+    window.localStorage.setItem(
+      ASSET_OPERATION_RECORDS_STORAGE_KEY,
+      JSON.stringify(assetOperationRecords.value.slice(0, ASSET_OPERATION_RECORD_LIMIT)),
+    )
+  } catch {
+    // localStorage may be unavailable or full; do not block photo operations.
+  }
+}
+
+function addAssetOperationRecord(payload) {
+  const record = normalizeAssetOperationRecord({
+    ...payload,
+    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    time: new Date().toISOString(),
+  })
+
+  if (!record) {
+    return
+  }
+
+  assetOperationRecords.value = [
+    record,
+    ...assetOperationRecords.value,
+  ].slice(0, ASSET_OPERATION_RECORD_LIMIT)
+  saveAssetOperationRecords()
+}
+
+function openAssetOperationLogDialog() {
+  assetOperationLogOpen.value = true
+}
+
+function closeAssetOperationLogDialog() {
+  assetOperationLogOpen.value = false
+  assetOperationClearDialogOpen.value = false
+}
+
+function openAssetOperationClearDialog() {
+  assetOperationClearDialogOpen.value = true
+}
+
+function closeAssetOperationClearDialog() {
+  assetOperationClearDialogOpen.value = false
+}
+
+function clearAssetOperationRecords() {
+  assetOperationRecords.value = []
+  saveAssetOperationRecords()
+  closeAssetOperationClearDialog()
 }
 
 const assetStats = computed(() => {
@@ -3029,6 +3133,12 @@ async function saveAssetRemark() {
 
     const updatedAsset = await response.json()
     updateAssetEverywhere(updatedAsset)
+    addAssetOperationRecord({
+      type: '编辑备注',
+      filename: assetFilename(updatedAsset),
+      projectName: assetProjectName(updatedAsset),
+      description: `${assetFilename(updatedAsset)} 已更新备注。`,
+    })
     closeAssetRemarkDialog(true)
   } catch (error) {
     remarkMessage.value = error.message || '保存备注失败。'
@@ -3095,6 +3205,7 @@ async function softDeleteAsset() {
   }
 
   const assetId = assetDeleteTarget.value.id
+  const targetAsset = assetDeleteTarget.value
   assetDeleteRunning.value = true
   assetDeleteMessage.value = ''
 
@@ -3109,6 +3220,12 @@ async function softDeleteAsset() {
     }
 
     removeDeletedAssetLocally(assetId)
+    addAssetOperationRecord({
+      type: '删除照片',
+      filename: assetFilename(targetAsset),
+      projectName: assetProjectName(targetAsset),
+      description: `${assetFilename(targetAsset)} 已移入照片回收站。`,
+    })
     closeAssetDeleteDialog(true)
     uploadMessage.value = '照片已移入回收站，真实照片文件未被物理删除。'
 
@@ -3195,6 +3312,12 @@ async function restoreAssetFromTrash(asset) {
 
     const restoredAsset = normalizeAssetProjectDisplay(await response.json())
     removeAssetFromTrashLocally(asset.id)
+    addAssetOperationRecord({
+      type: '恢复照片',
+      filename: assetFilename(restoredAsset),
+      projectName: assetProjectName(restoredAsset),
+      description: `${assetFilename(restoredAsset)} 已从照片回收站恢复到项目“${assetProjectName(restoredAsset)}”。`,
+    })
     assetTrashMessage.value = '照片已恢复。'
 
     await loadProjects()
@@ -3236,6 +3359,7 @@ async function purgeAssetFromTrash() {
   }
 
   const assetId = assetPurgeTarget.value.id
+  const targetAsset = assetPurgeTarget.value
   assetPurgeRunning.value = true
   assetPurgeMessage.value = ''
 
@@ -3250,6 +3374,12 @@ async function purgeAssetFromTrash() {
     }
 
     removeAssetFromTrashLocally(assetId)
+    addAssetOperationRecord({
+      type: '彻底删除照片记录',
+      filename: assetFilename(targetAsset),
+      projectName: assetTrashProjectName(targetAsset),
+      description: `${assetFilename(targetAsset)} 数据库记录已彻底删除，真实照片文件未物理删除。`,
+    })
     closeAssetPurgeDialog(true)
     assetTrashMessage.value = '照片数据库记录已彻底删除，真实照片文件未被物理删除。'
   } catch (error) {
@@ -3427,8 +3557,16 @@ async function moveAssetToProject() {
     const movedAsset = normalizeAssetProjectDisplay(moveResult.asset || moveResult)
     const oldProjectId = Number(moveResult.old_project_id || sourceProjectId)
     const newProjectId = Number(moveResult.new_project_id || movedAsset.project_id || targetProjectId)
+    const oldProjectName = moveResult.old_project_name || projectNameById(oldProjectId, assetProjectName(assetMoveTarget.value))
+    const newProjectName = moveResult.new_project_name || projectNameById(newProjectId, assetProjectName(movedAsset))
 
     applyMovedAssetLocally(movedAsset, oldProjectId, newProjectId)
+    addAssetOperationRecord({
+      type: '移动照片',
+      filename: assetFilename(movedAsset),
+      projectName: newProjectName,
+      description: `${assetFilename(movedAsset)} 从“${oldProjectName}”移动到“${newProjectName}”。`,
+    })
     closeAssetMoveDialog(true)
     uploadMessage.value = `照片已移动到项目“${assetProjectName(movedAsset)}”，真实照片文件未移动。`
   } catch (error) {
@@ -4398,6 +4536,8 @@ async function uploadPhotos() {
   uploading.value = true
   uploadMessage.value = '正在上传照片……'
   const uploadCount = selectedFiles.value.length
+  const uploadFilenames = selectedFiles.value.map((file) => file.name).filter(Boolean)
+  const uploadProjectName = projectNameById(uploadProjectId, selectedPhotoProjectLabel.value || '未知项目')
 
   try {
     const formData = new FormData()
@@ -4427,6 +4567,14 @@ async function uploadPhotos() {
     }
 
     uploadMessage.value = `上传完成：成功 ${data.created ?? data.count ?? uploadCount} 张。后台 worker 处理完成后，列表会自动更新。`
+    uploadFilenames.forEach((filename) => {
+      addAssetOperationRecord({
+        type: '上传照片',
+        filename,
+        projectName: uploadProjectName,
+        description: `${filename} 上传到项目“${uploadProjectName}”。`,
+      })
+    })
 
     await loadAssets(uploadProjectId)
     await loadProjects()
@@ -5113,6 +5261,7 @@ watch(currentProject, async (project) => {
 })
 
 onMounted(async () => {
+  loadAssetOperationRecords()
   syncRoute()
   window.addEventListener('hashchange', syncRoute)
   window.addEventListener('resize', handleWindowResize)
@@ -5564,8 +5713,11 @@ onBeforeUnmount(() => {
                     <option value="no_gps_first">GPS：无 GPS 优先</option>
                   </select>
                 </label>
-                <button class="photo-trash-toggle" type="button" @click="openAssetTrashDialog">
+                <button class="photo-trash-toggle" type="button" title="打开照片回收站" @click="openAssetTrashDialog">
                   回收站 {{ assetTrash.length }}
+                </button>
+                <button class="photo-record-toggle" type="button" title="查看照片操作记录" @click="openAssetOperationLogDialog">
+                  记录
                 </button>
               </div>
 
@@ -5594,12 +5746,12 @@ onBeforeUnmount(() => {
                   </div>
 
                   <div class="photo-card-actions">
-                    <button class="primary-btn small-btn" @click.stop="showPreview(asset)">预览</button>
-                    <button class="light-btn small-btn" @click.stop="openMedia(assetOriginalUrl(asset))">原图</button>
-                    <button class="light-btn small-btn" title="定位到该照片点位" @click.stop="focusMapOnAsset(asset, { forceZoom: true })">定位</button>
+                    <button class="primary-btn small-btn" title="查看照片预览" @click.stop="showPreview(asset)">预览</button>
+                    <button class="light-btn small-btn" title="打开原始照片" @click.stop="openMedia(assetOriginalUrl(asset))">原图</button>
+                    <button class="light-btn small-btn" title="在地图中定位这张照片" @click.stop="focusMapOnAsset(asset, { forceZoom: true })">定位</button>
                     <button class="light-btn small-btn" title="编辑照片备注" @click.stop="openAssetRemarkDialog(asset)">备注</button>
                     <button class="light-btn small-btn" title="移动照片到其他项目" @click.stop="openAssetMoveDialog(asset)">移动</button>
-                    <button class="dark-btn small-btn" @click.stop="toggleAssetDetail(asset.id)">
+                    <button class="dark-btn small-btn" :title="isAssetExpanded(asset.id) ? '收起照片详细信息' : '查看照片详细信息'" @click.stop="toggleAssetDetail(asset.id)">
                       {{ isAssetExpanded(asset.id) ? '收起' : '详情' }}
                     </button>
                     <button class="danger-btn small-btn" title="删除照片到回收站" @click.stop="openAssetDeleteDialog(asset)">删除</button>
@@ -6450,8 +6602,8 @@ onBeforeUnmount(() => {
                   </span>
                   <span class="map-point-time-line">时间：{{ assetDisplayDate(asset) }}</span>
                   <div class="map-point-group-actions">
-                    <button class="primary-btn small-btn" @click="openMapPointGroupAsset(asset)">预览</button>
-                    <button class="light-btn small-btn" @click="locateMapPointFromGroup(asset)">定位</button>
+                    <button class="primary-btn small-btn" title="查看照片预览" @click="openMapPointGroupAsset(asset)">预览</button>
+                    <button class="light-btn small-btn" title="在地图中定位这张照片" @click="locateMapPointFromGroup(asset)">定位</button>
                   </div>
                 </div>
               </div>
@@ -6567,14 +6719,62 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="asset-trash-actions">
-              <button class="light-btn small-btn" type="button" :disabled="assetTrashActionRunning" @click="restoreAssetFromTrash(asset)">恢复</button>
-              <button class="danger-btn small-btn" type="button" :disabled="assetTrashActionRunning" @click="openAssetPurgeDialog(asset)">彻底删除</button>
+              <button class="light-btn small-btn" type="button" title="从照片回收站恢复" :disabled="assetTrashActionRunning" @click="restoreAssetFromTrash(asset)">恢复</button>
+              <button class="danger-btn small-btn" type="button" title="彻底删除照片数据库记录" :disabled="assetTrashActionRunning" @click="openAssetPurgeDialog(asset)">彻底删除</button>
             </div>
           </article>
         </div>
 
         <div class="project-dialog-actions">
           <button class="dark-btn small-btn" type="button" :disabled="assetTrashActionRunning" @click="closeAssetTrashDialog">关闭</button>
+        </div>
+      </section>
+    </div>
+
+    <div v-if="assetOperationLogOpen" class="project-dialog-backdrop asset-operation-backdrop" @click.self="closeAssetOperationLogDialog">
+      <section class="project-dialog asset-operation-dialog" role="dialog" aria-modal="true" aria-label="照片操作记录">
+        <div class="project-dialog-header">
+          <div>
+            <h3>照片操作记录</h3>
+            <p class="asset-delete-meta">共 {{ assetOperationRecords.length }} 条记录，最新操作在最上方。</p>
+          </div>
+          <button type="button" class="project-dialog-close" aria-label="关闭照片操作记录" @click="closeAssetOperationLogDialog">×</button>
+        </div>
+
+        <div v-if="assetOperationRecords.length === 0" class="empty-box">暂无照片操作记录。</div>
+        <div v-else class="asset-operation-list">
+          <article v-for="record in assetOperationRecords" :key="record.id" class="asset-operation-item">
+            <div class="asset-operation-item-head">
+              <time>{{ formatDate(record.time) }}</time>
+              <span>{{ record.type }}</span>
+            </div>
+            <strong :title="record.filename">{{ record.filename || '-' }}</strong>
+            <p v-if="record.projectName">项目：{{ record.projectName }}</p>
+            <p>{{ record.description }}</p>
+            <p v-if="record.extra">{{ record.extra }}</p>
+          </article>
+        </div>
+
+        <div class="project-dialog-actions">
+          <button class="light-btn danger-text-btn small-btn" type="button" :disabled="assetOperationRecords.length === 0" @click="openAssetOperationClearDialog">清空记录</button>
+          <button class="dark-btn small-btn" type="button" @click="closeAssetOperationLogDialog">关闭</button>
+        </div>
+      </section>
+    </div>
+
+    <div v-if="assetOperationClearDialogOpen" class="project-dialog-backdrop asset-operation-clear-backdrop" @click.self="closeAssetOperationClearDialog">
+      <section class="project-dialog asset-operation-clear-dialog" role="dialog" aria-modal="true" aria-label="清空照片操作记录确认">
+        <div class="project-dialog-header">
+          <h3>清空照片操作记录</h3>
+          <button type="button" class="project-dialog-close" aria-label="关闭清空记录确认" @click="closeAssetOperationClearDialog">×</button>
+        </div>
+        <div class="asset-delete-warning">
+          <p>确定清空照片操作记录吗？</p>
+          <p>这只会清空本机浏览器保存的操作记录，不会影响照片和项目数据。</p>
+        </div>
+        <div class="project-dialog-actions">
+          <button class="secondary-btn small-btn" type="button" @click="closeAssetOperationClearDialog">取消</button>
+          <button class="danger-btn small-btn" type="button" @click="clearAssetOperationRecords">清空记录</button>
         </div>
       </section>
     </div>
