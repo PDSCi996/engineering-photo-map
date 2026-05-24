@@ -167,6 +167,8 @@ const MAPLIBRE_CSS_URL = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.c
 const MAPLIBRE_LOAD_TIMEOUT_MS = 8000
 const MAPLIBRE_ZOOM_OFFSET = -1
 const MAPLIBRE_SYNC_DEBUG_LIMIT = 40
+const TERRITORY_VECTOR_TILE_URL = 'https://basemaps.arcgis.com/arcgis/rest/services/World_Basemap_v2/VectorTileServer/tile/{z}/{y}/{x}.pbf'
+const SUPPORTED_MAPLIBRE_LAYER_TYPES = new Set(['background', 'fill', 'line', 'symbol', 'circle', 'heatmap', 'fill-extrusion', 'raster', 'hillshade'])
 
 const basemapOptions = [
   { key: 'standard', name: '标准地图', note: '当前默认 OpenStreetMap 底图，兼容兜底。' },
@@ -2907,6 +2909,33 @@ function maplibreDebugWarn(message, payload = undefined) {
   console.warn(`[MapLibreDebug] ${message}`, payload)
 }
 
+function territoryDebug(message, payload = undefined) {
+  if (payload === undefined) {
+    console.log(`[MapLibreTerritoryDebug] ${message}`)
+    return
+  }
+
+  console.log(`[MapLibreTerritoryDebug] ${message}`, payload)
+}
+
+function territoryDebugWarn(message, payload = undefined) {
+  if (payload === undefined) {
+    console.warn(`[MapLibreTerritoryDebug] ${message}`)
+    return
+  }
+
+  console.warn(`[MapLibreTerritoryDebug] ${message}`, payload)
+}
+
+function territoryDebugError(message, payload = undefined) {
+  if (payload === undefined) {
+    console.error(`[MapLibreTerritoryDebug] ${message}`)
+    return
+  }
+
+  console.error(`[MapLibreTerritoryDebug] ${message}`, payload)
+}
+
 function saveBasemapKey(key) {
   try {
     window.localStorage.setItem(BASEMAP_STORAGE_KEY, key)
@@ -3054,6 +3083,245 @@ function maplibreStyleSummary(styleJson) {
   }
 }
 
+function resolveStyleResourceUrl(baseStyleUrl, resourcePath) {
+  if (!resourcePath || typeof resourcePath !== 'string') {
+    return resourcePath
+  }
+
+  if (/^https?:\/\//i.test(resourcePath)) {
+    return resourcePath
+  }
+
+  try {
+    return new URL(resourcePath, baseStyleUrl).toString()
+  } catch (error) {
+    territoryDebugWarn('resource url resolve failed', {
+      baseStyleUrl,
+      resourcePath,
+      error,
+    })
+    return resourcePath
+  }
+}
+
+function styleSourceLayerList(styleJson) {
+  return [...new Set((styleJson?.layers || [])
+    .map((layer) => layer?.['source-layer'])
+    .filter(Boolean))]
+}
+
+function territoryStyleDiagnostics(styleJson, styleUrl) {
+  if (!styleJson) {
+    return
+  }
+
+  const sourceEntries = Object.entries(styleJson.sources || {})
+  const layers = Array.isArray(styleJson.layers) ? styleJson.layers : []
+  const layerSourceIds = new Set(layers.map((layer) => layer?.source).filter(Boolean))
+  const sourceIds = new Set(sourceEntries.map(([id]) => id))
+  const unsupportedLayerTypes = layers
+    .filter((layer) => layer?.type && !SUPPORTED_MAPLIBRE_LAYER_TYPES.has(layer.type))
+    .map((layer) => ({ id: layer.id, type: layer.type }))
+  const missingSourceLayers = layers
+    .filter((layer) => layer?.source && sourceIds.has(layer.source) && !layer?.['source-layer'] && layer.type !== 'background' && styleJson.sources?.[layer.source]?.type === 'vector')
+    .map((layer) => layer.id)
+  const missingSources = [...layerSourceIds].filter((sourceId) => !sourceIds.has(sourceId))
+
+  territoryDebug('raw style diagnostics', {
+    styleUrl,
+    version: styleJson.version,
+    sourceKeys: sourceEntries.map(([id]) => id),
+    layerCount: layers.length,
+    glyphs: styleJson.glyphs || null,
+    sprite: styleJson.sprite || null,
+    sources: sourceEntries.map(([id, source]) => ({
+      id,
+      type: source?.type,
+      url: source?.url || null,
+      tiles: Array.isArray(source?.tiles) ? source.tiles.slice(0, 3) : [],
+      minzoom: source?.minzoom,
+      maxzoom: source?.maxzoom,
+      hasArcgisUrl: typeof source?.url === 'string' && /VectorTileServer/i.test(source.url),
+    })),
+    hasRelativeGlyphs: Boolean(styleJson.glyphs && !/^https?:\/\//i.test(styleJson.glyphs)),
+    hasRelativeSprite: Boolean(typeof styleJson.sprite === 'string' && !/^https?:\/\//i.test(styleJson.sprite)),
+    unsupportedLayerTypes,
+    missingSources,
+    missingSourceLayers,
+    sourceLayerList: styleSourceLayerList(styleJson),
+    arcgisLikeFields: Object.keys(styleJson).filter((key) => /^esri/i.test(key) || /^arcgis/i.test(key)),
+  })
+}
+
+function isArcgisVectorSource(source) {
+  const url = String(source?.url || '')
+  const tiles = Array.isArray(source?.tiles) ? source.tiles.join(' ') : ''
+  return source?.type === 'vector'
+    || /VectorTileServer/i.test(url)
+    || /\.pbf|\.mvt/i.test(tiles)
+}
+
+function normalizeArcgisVectorStyleForMapLibre(styleJson, styleUrl) {
+  const next = JSON.parse(JSON.stringify(styleJson || {}))
+  const sourceEntries = Object.entries(next.sources || {})
+  const vectorSourceEntries = sourceEntries.filter(([, source]) => isArcgisVectorSource(source))
+
+  if (!vectorSourceEntries.length) {
+    throw new Error('ArcGIS style has no usable vector source.')
+  }
+
+  const primarySourceId = vectorSourceEntries[0][0]
+
+  if (typeof next.glyphs === 'string') {
+    next.glyphs = resolveStyleResourceUrl(styleUrl, next.glyphs)
+    territoryDebug('normalized glyphs', next.glyphs)
+  }
+
+  if (typeof next.sprite === 'string') {
+    next.sprite = resolveStyleResourceUrl(styleUrl, next.sprite)
+    territoryDebug('normalized sprite', next.sprite)
+  }
+
+  for (const [sourceId, source] of vectorSourceEntries) {
+    next.sources[sourceId] = {
+      ...source,
+      type: 'vector',
+      tiles: [TERRITORY_VECTOR_TILE_URL],
+      minzoom: 0,
+      maxzoom: 14,
+      scheme: 'xyz',
+    }
+    delete next.sources[sourceId].url
+  }
+
+  const validSourceIds = new Set(Object.keys(next.sources || {}))
+  const sourceLayerList = styleSourceLayerList(next)
+  const normalizedLayers = []
+  const droppedLayers = []
+  const repairedLayerSources = []
+
+  for (const layer of next.layers || []) {
+    if (!layer?.id || !SUPPORTED_MAPLIBRE_LAYER_TYPES.has(layer.type)) {
+      droppedLayers.push({ id: layer?.id, reason: 'unsupported layer type', type: layer?.type })
+      continue
+    }
+
+    const normalizedLayer = { ...layer }
+
+    if (normalizedLayer.source && !validSourceIds.has(normalizedLayer.source)) {
+      repairedLayerSources.push({
+        id: normalizedLayer.id,
+        from: normalizedLayer.source,
+        to: primarySourceId,
+      })
+      normalizedLayer.source = primarySourceId
+    }
+
+    if (normalizedLayer.source && next.sources?.[normalizedLayer.source]?.type === 'vector' && !normalizedLayer['source-layer']) {
+      droppedLayers.push({ id: normalizedLayer.id, reason: 'missing source-layer', source: normalizedLayer.source })
+      continue
+    }
+
+    normalizedLayers.push(normalizedLayer)
+  }
+
+  next.layers = normalizedLayers
+  territoryDebug('normalized style summary', {
+    primarySourceId,
+    sourceLayerList,
+    repairedLayerSources,
+    droppedLayerCount: droppedLayers.length,
+    droppedLayers: droppedLayers.slice(0, 30),
+    layerCount: next.layers.length,
+    sources: Object.entries(next.sources || {}).map(([id, source]) => ({
+      id,
+      type: source?.type,
+      tiles: source?.tiles,
+      minzoom: source?.minzoom,
+      maxzoom: source?.maxzoom,
+      scheme: source?.scheme,
+    })),
+  })
+
+  if (!next.layers.length) {
+    throw new Error('ArcGIS style normalization removed all layers.')
+  }
+
+  return next
+}
+
+function createMinimalTerritoryStyle(rawStyleJson = null) {
+  const sourceLayers = styleSourceLayerList(rawStyleJson).slice(0, 36)
+  const layers = [
+    {
+      id: 'territory-background',
+      type: 'background',
+      paint: {
+        'background-color': '#f8fafc',
+      },
+    },
+  ]
+
+  for (const sourceLayer of sourceLayers) {
+    const safeId = String(sourceLayer).replace(/[^a-z0-9_-]/gi, '-').toLowerCase()
+    layers.push({
+      id: `territory-fill-${safeId}`,
+      type: 'fill',
+      source: 'territory',
+      'source-layer': sourceLayer,
+      filter: ['==', ['geometry-type'], 'Polygon'],
+      paint: {
+        'fill-color': '#edf2f7',
+        'fill-opacity': 0.72,
+        'fill-outline-color': '#d6dde8',
+      },
+    })
+    layers.push({
+      id: `territory-line-${safeId}`,
+      type: 'line',
+      source: 'territory',
+      'source-layer': sourceLayer,
+      filter: ['==', ['geometry-type'], 'LineString'],
+      paint: {
+        'line-color': '#aab7c7',
+        'line-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          4,
+          0.35,
+          10,
+          0.8,
+          14,
+          1.4,
+        ],
+        'line-opacity': 0.72,
+      },
+    })
+  }
+
+  territoryDebug('minimal territory style built', {
+    sourceLayerCount: sourceLayers.length,
+    sourceLayers,
+    layerCount: layers.length,
+  })
+
+  return {
+    version: 8,
+    name: 'Charted Territory Map - minimal fallback',
+    sources: {
+      territory: {
+        type: 'vector',
+        tiles: [TERRITORY_VECTOR_TILE_URL],
+        minzoom: 0,
+        maxzoom: 14,
+        scheme: 'xyz',
+      },
+    },
+    layers,
+  }
+}
+
 function firstTileProbeUrl(styleJson) {
   const source = Object.values(styleJson?.sources || {}).find((item) => Array.isArray(item?.tiles) && item.tiles.length > 0)
   const template = source?.tiles?.[0]
@@ -3097,7 +3365,7 @@ async function probeMaplibreTile(styleJson) {
   }
 }
 
-async function fetchMaplibreStyleForDiagnostics(styleUrl) {
+async function fetchMaplibreStyleForDiagnostics(styleUrl, key = '') {
   maplibreDebug('style fetch start', { styleUrl })
   const response = await fetch(styleUrl, { cache: 'no-cache' })
   maplibreDebug('style fetch response', {
@@ -3117,6 +3385,10 @@ async function fetchMaplibreStyleForDiagnostics(styleUrl) {
   const summary = maplibreStyleSummary(styleJson)
   maplibreDebug('style json parsed', summary)
 
+  if (key === 'vector-territory') {
+    territoryStyleDiagnostics(styleJson, styleUrl)
+  }
+
   if (!styleJson || Number(styleJson.version) !== 8) {
     throw new Error(`Style is not a MapLibre style v8 document. version=${styleJson?.version}`)
   }
@@ -3131,6 +3403,18 @@ async function fetchMaplibreStyleForDiagnostics(styleUrl) {
 
   probeMaplibreTile(styleJson)
   return styleJson
+}
+
+function prepareMaplibreStyleForBasemap(key, rawStyleJson, styleUrl, options = {}) {
+  if (key !== 'vector-territory') {
+    return styleUrl
+  }
+
+  if (options.minimalTerritory) {
+    return createMinimalTerritoryStyle(rawStyleJson)
+  }
+
+  return normalizeArcgisVectorStyleForMapLibre(rawStyleJson, styleUrl)
 }
 
 function openLayersZoomToMaplibreZoom(zoom) {
@@ -3392,16 +3676,11 @@ function handleMaplibreError(event) {
 
   if (!fatal) {
     maplibreDebugWarn('non-fatal error event detail', payload)
-    return false
+    return { fatal: false, detail }
   }
 
   maplibreDebugError('fatal error event detail', payload)
-
-  if (currentVectorBasemapKey.value) {
-    fallbackToStandardBasemap('MapLibre fatal error event', detail.error)
-  }
-
-  return fatal
+  return { fatal: true, detail }
 }
 
 function createMaplibreDiagnosticStyle() {
@@ -3529,13 +3808,16 @@ async function activateMaplibreBasemap(key, options = {}) {
 
   const serial = ++maplibreLoadSerial
   const item = basemapOptions.find((option) => option.key === key)
-  const style = maplibreStyleUrl(key)
+  const styleUrl = maplibreStyleUrl(key)
   const containerRect = maplibreTarget.value.getBoundingClientRect()
   const view = currentMaplibreView()
   let sawStyleData = false
   let sawLoad = false
   let sawTileData = false
   let sourceDataLogCount = 0
+  let rawStyleJson = null
+  let mapStyle = styleUrl
+  let usingTerritoryMinimalStyle = false
 
   vectorMapDestroying = false
   vectorMapInitializing.value = true
@@ -3548,7 +3830,7 @@ async function activateMaplibreBasemap(key, options = {}) {
   maplibreDebug('init start', {
     key,
     name: item?.name,
-    styleUrl: style,
+    styleUrl,
     center: view.center,
     zoom: view.zoom,
     containerExists: Boolean(maplibreTarget.value),
@@ -3568,7 +3850,19 @@ async function activateMaplibreBasemap(key, options = {}) {
       return
     }
 
-    await fetchMaplibreStyleForDiagnostics(style)
+    rawStyleJson = await fetchMaplibreStyleForDiagnostics(styleUrl, key)
+    try {
+      mapStyle = prepareMaplibreStyleForBasemap(key, rawStyleJson, styleUrl)
+    } catch (error) {
+      if (key !== 'vector-territory') {
+        throw error
+      }
+
+      territoryDebugWarn('territory style normalization failed, using minimal territory style', { error })
+      usingTerritoryMinimalStyle = true
+      mapStyle = prepareMaplibreStyleForBasemap(key, rawStyleJson, styleUrl, { minimalTerritory: true })
+    }
+    probeMaplibreTile(mapStyle)
 
     if (serial !== maplibreLoadSerial || currentVectorBasemapKey.value !== key) {
       return
@@ -3587,95 +3881,188 @@ async function activateMaplibreBasemap(key, options = {}) {
       maplibreTarget.value.innerHTML = ''
     }
 
-    maplibreLoadTimeout = window.setTimeout(() => {
-      if (serial !== maplibreLoadSerial || currentVectorBasemapKey.value !== key) {
-        return
+    const switchToMinimalTerritoryStyle = (reason, detail = {}) => {
+      if (key !== 'vector-territory'
+        || usingTerritoryMinimalStyle
+        || !maplibreInstance
+        || serial !== maplibreLoadSerial
+        || currentVectorBasemapKey.value !== key) {
+        return false
       }
 
-      fallbackToStandardBasemap('MapLibre load timeout after 8 seconds.', {
-        sawStyleData,
-        sawLoad,
-        sawTileData,
-        snapshot: maplibreContainerSnapshot(),
-      })
-    }, MAPLIBRE_LOAD_TIMEOUT_MS)
-
-    maplibreDebug('map constructor start', { key, style })
-    maplibreInstance = new maplibregl.Map({
-      container: maplibreTarget.value,
-      style,
-      center: view.center,
-      zoom: view.zoom,
-      minZoom: 0,
-      maxZoom: 20,
-      interactive: false,
-      attributionControl: true,
-      bearing: 0,
-      pitch: 0,
-      renderWorldCopies: false,
-    })
-    disableMaplibreInteractions(maplibreInstance)
-
-    maplibreInstance.on('styledata', () => {
-      sawStyleData = true
-      logMaplibreSnapshot('styledata event')
-    })
-    maplibreInstance.on('sourcedata', (event) => {
-      if (event?.sourceDataType === 'content' || event?.isSourceLoaded) {
-        sawTileData = true
-      }
-
-      if (sourceDataLogCount < 16) {
-        sourceDataLogCount += 1
-        maplibreDebug('sourcedata event', {
-          sourceId: event?.sourceId,
-          sourceDataType: event?.sourceDataType,
-          isSourceLoaded: event?.isSourceLoaded,
-          hasTile: Boolean(event?.tile),
-          tileState: event?.tile?.state,
-          coord: event?.coord,
+      try {
+        usingTerritoryMinimalStyle = true
+        sawStyleData = false
+        sawLoad = false
+        sawTileData = false
+        sourceDataLogCount = 0
+        mapStyle = prepareMaplibreStyleForBasemap(key, rawStyleJson, styleUrl, { minimalTerritory: true })
+        territoryDebugWarn('normalized territory style failed, trying minimal territory style', {
+          reason,
+          detail,
+          summary: maplibreStyleSummary(mapStyle),
         })
+        probeMaplibreTile(mapStyle)
+        maplibreInstance.setStyle(mapStyle)
+        startMaplibreLoadTimeout('MapLibre minimal territory style load timeout after 8 seconds.')
+        scheduleMaplibreSync('territory-minimal-style')
+        return true
+      } catch (error) {
+        territoryDebugError('minimal territory style switch failed', {
+          reason,
+          detail,
+          error,
+        })
+        return false
       }
-    })
-    maplibreInstance.on('load', () => {
-      sawLoad = true
+    }
+
+    const startMaplibreLoadTimeout = (reason) => {
       if (maplibreLoadTimeout) {
         clearTimeout(maplibreLoadTimeout)
         maplibreLoadTimeout = null
       }
 
-      const snapshot = maplibreContainerSnapshot()
-      maplibreDebug('load event', snapshot)
+      maplibreLoadTimeout = window.setTimeout(() => {
+        if (serial !== maplibreLoadSerial || currentVectorBasemapKey.value !== key) {
+          return
+        }
 
-      if (!snapshot.canvasWidth || !snapshot.canvasHeight) {
-        fallbackToStandardBasemap('MapLibre canvas size is 0 after load.', snapshot)
-        return
-      }
+        const timeoutPayload = {
+          sawStyleData,
+          sawLoad,
+          sawTileData,
+          usingTerritoryMinimalStyle,
+          snapshot: maplibreContainerSnapshot(),
+        }
 
-      vectorMapInitializing.value = false
-      vectorMapLoaded.value = true
-      vectorMapFailed.value = false
-      vectorMapFallbackTriggered.value = false
-      currentVectorBasemapKey.value = key
-      activeBasemap.value = key
-      if (mapBaseLayer) {
-        mapBaseLayer.setVisible(false)
-      }
+        if (switchToMinimalTerritoryStyle(reason, timeoutPayload)) {
+          return
+        }
 
-      if (options.persist !== false) {
-        saveBasemapKey(key)
-      }
+        fallbackToStandardBasemap(reason, timeoutPayload)
+      }, MAPLIBRE_LOAD_TIMEOUT_MS)
+    }
 
-      maplibreErrorMessage.value = ''
-      logMaplibreSnapshot('init success')
-      syncMaplibreToOpenLayers('basemap-loaded')
-    })
-    maplibreInstance.on('error', (event) => {
-      const fatal = handleMaplibreError(event)
-      if (fatal) {
-        runMaplibreMinimalDiagnostic(maplibregl, 'MapLibre fatal error event')
+    const maplibreStyleKind = () => (typeof mapStyle === 'string'
+      ? 'url'
+      : usingTerritoryMinimalStyle
+        ? 'minimal-territory-object'
+        : 'object')
+
+    const createAndBindMaplibreMap = (styleInput) => {
+      maplibreDebug('map constructor start', {
+        key,
+        styleUrl,
+        styleKind: maplibreStyleKind(),
+        styleSummary: typeof styleInput === 'string' ? null : maplibreStyleSummary(styleInput),
+      })
+      const instance = new maplibregl.Map({
+        container: maplibreTarget.value,
+        style: styleInput,
+        center: view.center,
+        zoom: view.zoom,
+        minZoom: 0,
+        maxZoom: 20,
+        interactive: false,
+        attributionControl: true,
+        bearing: 0,
+        pitch: 0,
+        renderWorldCopies: false,
+      })
+      maplibreInstance = instance
+      disableMaplibreInteractions(instance)
+
+      instance.on('styledata', () => {
+        sawStyleData = true
+        logMaplibreSnapshot('styledata event')
+      })
+      instance.on('sourcedata', (event) => {
+        if (event?.sourceDataType === 'content' || event?.isSourceLoaded) {
+          sawTileData = true
+        }
+
+        if (sourceDataLogCount < 16) {
+          sourceDataLogCount += 1
+          maplibreDebug('sourcedata event', {
+            sourceId: event?.sourceId,
+            sourceDataType: event?.sourceDataType,
+            isSourceLoaded: event?.isSourceLoaded,
+            hasTile: Boolean(event?.tile),
+            tileState: event?.tile?.state,
+            coord: event?.coord,
+          })
+        }
+      })
+      instance.on('load', () => {
+        sawLoad = true
+        if (maplibreLoadTimeout) {
+          clearTimeout(maplibreLoadTimeout)
+          maplibreLoadTimeout = null
+        }
+
+        const snapshot = maplibreContainerSnapshot()
+        maplibreDebug('load event', snapshot)
+
+        if (!snapshot.canvasWidth || !snapshot.canvasHeight) {
+          fallbackToStandardBasemap('MapLibre canvas size is 0 after load.', snapshot)
+          return
+        }
+
+        vectorMapInitializing.value = false
+        vectorMapLoaded.value = true
+        vectorMapFailed.value = false
+        vectorMapFallbackTriggered.value = false
+        currentVectorBasemapKey.value = key
+        activeBasemap.value = key
+        if (mapBaseLayer) {
+          mapBaseLayer.setVisible(false)
+        }
+
+        if (options.persist !== false) {
+          saveBasemapKey(key)
+        }
+
+        if (usingTerritoryMinimalStyle) {
+          territoryDebug('fallback minimal territory style success')
+        }
+
+        maplibreErrorMessage.value = ''
+        logMaplibreSnapshot('init success')
+        syncMaplibreToOpenLayers('basemap-loaded')
+      })
+      instance.on('error', (event) => {
+        const result = handleMaplibreError(event)
+        if (result?.fatal) {
+          if (switchToMinimalTerritoryStyle('MapLibre territory fatal error event', result.detail)) {
+            return
+          }
+          fallbackToStandardBasemap('MapLibre fatal error event', result.detail?.error || result.detail)
+          runMaplibreMinimalDiagnostic(maplibregl, 'MapLibre fatal error event')
+        }
+      })
+    }
+
+    startMaplibreLoadTimeout('MapLibre load timeout after 8 seconds.')
+
+    try {
+      createAndBindMaplibreMap(mapStyle)
+    } catch (error) {
+      if (key === 'vector-territory' && rawStyleJson && !usingTerritoryMinimalStyle) {
+        territoryDebugWarn('normalized territory constructor failed, trying minimal territory style', { error })
+        usingTerritoryMinimalStyle = true
+        sawStyleData = false
+        sawLoad = false
+        sawTileData = false
+        sourceDataLogCount = 0
+        mapStyle = prepareMaplibreStyleForBasemap(key, rawStyleJson, styleUrl, { minimalTerritory: true })
+        probeMaplibreTile(mapStyle)
+        startMaplibreLoadTimeout('MapLibre minimal territory style load timeout after 8 seconds.')
+        createAndBindMaplibreMap(mapStyle)
+      } else {
+        throw error
       }
-    })
+    }
 
     bindMaplibreSyncEvents()
     scheduleMaplibreSync('basemap-created')
@@ -3686,7 +4073,8 @@ async function activateMaplibreBasemap(key, options = {}) {
     }
     maplibreDebugError('init failed', {
       key,
-      style,
+      styleUrl,
+      styleKind: typeof mapStyle === 'string' ? 'url' : usingTerritoryMinimalStyle ? 'minimal-territory-object' : 'object',
       error,
       snapshot: maplibreContainerSnapshot(),
     })
