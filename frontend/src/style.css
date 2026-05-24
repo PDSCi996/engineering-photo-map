@@ -2346,11 +2346,36 @@ select:focus {
   color: #1f2937;
   cursor: pointer;
   text-align: left;
+  transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.osm-layer-option:hover {
+  border-color: #bfdbfe;
+  background: #ffffff;
 }
 
 .osm-layer-option strong,
 .osm-layer-option span {
   display: block;
+}
+
+.osm-layer-option strong {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.osm-layer-option strong em {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border: 1px solid #bfdbfe;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #1d4ed8;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 800;
 }
 
 .osm-layer-option span {

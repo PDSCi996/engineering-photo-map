@@ -7,6 +7,7 @@ import View from 'ol/View'
 import TileLayer from 'ol/layer/Tile'
 import VectorLayer from 'ol/layer/Vector'
 import OSM from 'ol/source/OSM'
+import XYZ from 'ol/source/XYZ'
 import VectorSource from 'ol/source/Vector'
 import ClusterSource from 'ol/source/Cluster'
 import { fromLonLat, toLonLat } from 'ol/proj'
@@ -40,6 +41,7 @@ let mapInstance = null
 let mapMarkerSource = null
 let mapClusterSource = null
 let mapMarkerLayer = null
+let mapBaseLayer = null
 let manualGpsSource = null
 let manualGpsLayer = null
 let mapClickReady = false
@@ -148,13 +150,28 @@ const sidebarTabs = [
 const mapSearchKeyword = ref('')
 const mapUiPanel = ref(null)
 const mapUiMessage = ref('')
+const BASEMAP_STORAGE_KEY = 'photo-map-base-layer'
 
 const basemapOptions = [
-  { key: 'standard', name: '标准地图', note: '当前默认 OpenStreetMap 底图' },
-  { key: 'work', name: '工程底图', note: '后续版本可接入工程专用底图' },
-  { key: 'satellite', name: '影像底图', note: '后续版本可接入卫星影像或天地图影像' },
+  { key: 'standard', name: '标准地图', note: '当前默认 OpenStreetMap 底图。' },
+  { key: 'positron', name: '清爽地图', note: '浅色底图，适合查看点位和后续打印。' },
+  { key: 'voyager', name: '详细地图', note: '道路和地名更清楚，适合现场查看。' },
 ]
-const activeBasemap = ref('standard')
+
+function isBasemapKey(value) {
+  return basemapOptions.some((option) => option.key === value)
+}
+
+function loadStoredBasemapKey() {
+  try {
+    const stored = window.localStorage.getItem(BASEMAP_STORAGE_KEY)
+    return isBasemapKey(stored) ? stored : 'standard'
+  } catch {
+    return 'standard'
+  }
+}
+
+const activeBasemap = ref(loadStoredBasemapKey())
 const currentPageUrl = computed(() => window.location.href)
 
 const fileInputRef = ref(null)
@@ -2823,10 +2840,63 @@ function closeMapPanel() {
   mapUiPanel.value = null
 }
 
-function setBasemap(key) {
-  activeBasemap.value = key
-  const item = basemapOptions.find((option) => option.key === key)
-  mapUiMessage.value = `${item?.name || '底图'} 已选中。当前版本先保留入口，后续版本接入多底图瓦片源。`
+function createBasemapSource(key) {
+  if (key === 'positron') {
+    return new XYZ({
+      urls: [
+        'https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+        'https://b.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+        'https://c.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+        'https://d.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+      ],
+      crossOrigin: 'anonymous',
+      attributions: [
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+        '&copy; <a href="https://carto.com/attributions">CARTO</a>',
+      ],
+    })
+  }
+
+  if (key === 'voyager') {
+    return new XYZ({
+      urls: [
+        'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+        'https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+        'https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+        'https://d.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+      ],
+      crossOrigin: 'anonymous',
+      attributions: [
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+        '&copy; <a href="https://carto.com/attributions">CARTO</a>',
+      ],
+    })
+  }
+
+  return new OSM({
+    crossOrigin: 'anonymous',
+  })
+}
+
+function saveBasemapKey(key) {
+  try {
+    window.localStorage.setItem(BASEMAP_STORAGE_KEY, key)
+  } catch {
+    // localStorage may be unavailable; keep the map usable.
+  }
+}
+
+function setBasemap(key, options = {}) {
+  const item = basemapOptions.find((option) => option.key === key) || basemapOptions[0]
+  activeBasemap.value = item.key
+
+  if (mapBaseLayer) {
+    mapBaseLayer.setSource(createBasemapSource(item.key))
+  }
+
+  if (options.persist !== false) {
+    saveBasemapKey(item.key)
+  }
 }
 
 function initMap() {
@@ -2843,12 +2913,14 @@ function initMap() {
     return
   }
 
+  mapBaseLayer = new TileLayer({
+    source: createBasemapSource(activeBasemap.value),
+  })
+
   mapInstance = new Map({
     target: mapTarget.value,
     layers: [
-      new TileLayer({
-        source: new OSM(),
-      }),
+      mapBaseLayer,
     ],
     view: new View({
       center: fromLonLat([113.3077, 33.735]),
@@ -6316,9 +6388,13 @@ onBeforeUnmount(() => {
                   v-for="item in basemapOptions"
                   :key="item.key"
                   :class="['osm-layer-option', { active: activeBasemap === item.key }]"
+                  :title="item.note"
                   @click="setBasemap(item.key)"
                 >
-                  <strong>{{ item.name }}</strong>
+                  <strong>
+                    {{ item.name }}
+                    <em v-if="activeBasemap === item.key">当前使用</em>
+                  </strong>
                   <span>{{ item.note }}</span>
                 </button>
               </div>
