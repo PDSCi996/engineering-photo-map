@@ -120,6 +120,7 @@ const assetMoveMessage = ref('')
 const assetOperationRecords = ref([])
 const assetOperationLogOpen = ref(false)
 const assetOperationClearDialogOpen = ref(false)
+let previewWheelLastAt = 0
 
 const manualGpsAsset = ref(null)
 const manualGpsDraft = ref(null)
@@ -896,6 +897,19 @@ const filteredAssets = computed(() => {
   }
 
   return sortAssets(source)
+})
+
+const previewAssetIndex = computed(() => {
+  if (!previewAsset.value?.id) {
+    return -1
+  }
+
+  return filteredAssets.value.findIndex((asset) => String(asset.id) === String(previewAsset.value.id))
+})
+
+const canPreviewPrevious = computed(() => previewAssetIndex.value > 0)
+const canPreviewNext = computed(() => {
+  return previewAssetIndex.value >= 0 && previewAssetIndex.value < filteredAssets.value.length - 1
 })
 
 function firstValidTimestamp(item, fields) {
@@ -3055,12 +3069,65 @@ function isAssetExpanded(assetId) {
   return expandedAssetIds.value.has(assetId)
 }
 
-function showPreview(asset) {
+async function showPreview(asset, options = {}) {
+  if (!asset) {
+    return
+  }
+
   previewAsset.value = asset
+
+  if (options.select !== false) {
+    selectAsset(asset)
+  }
+
+  if (options.scroll === true) {
+    await scrollAssetIntoView(asset)
+  }
 }
 
 function closePreview() {
   previewAsset.value = null
+}
+
+async function showAdjacentPreviewAsset(direction) {
+  if (!previewAsset.value) {
+    return
+  }
+
+  const currentIndex = previewAssetIndex.value
+  const nextIndex = currentIndex + direction
+
+  if (currentIndex < 0 || nextIndex < 0 || nextIndex >= filteredAssets.value.length) {
+    return
+  }
+
+  await showPreview(filteredAssets.value[nextIndex], {
+    select: true,
+    scroll: true,
+  })
+}
+
+function handlePreviewWheel(event) {
+  if (!previewAsset.value) {
+    return
+  }
+
+  if (event.cancelable) {
+    event.preventDefault()
+  }
+
+  const now = Date.now()
+  if (now - previewWheelLastAt < 300 || Math.abs(event.deltaY) < 8) {
+    return
+  }
+
+  previewWheelLastAt = now
+
+  if (event.deltaY > 0) {
+    void showAdjacentPreviewAsset(1)
+  } else {
+    void showAdjacentPreviewAsset(-1)
+  }
 }
 
 function updateAssetEverywhere(updatedAsset) {
@@ -6847,32 +6914,52 @@ onBeforeUnmount(() => {
     <div v-if="previewAsset" class="preview-mask" @click.self="closePreview">
       <div class="preview-modal">
         <div class="preview-header">
-          <div>
-            <h2>{{ assetFilename(previewAsset) }}</h2>
-            <p>#{{ previewAsset.id }} · 项目 ID：{{ previewAsset.project_id }}</p>
+          <div class="preview-title-block">
+            <h2 :title="assetFilename(previewAsset)">{{ assetFilename(previewAsset) }}</h2>
+            <p>#{{ previewAsset.id }} · {{ assetProjectName(previewAsset) }}</p>
           </div>
 
-          <button class="close-btn" @click="closePreview">×</button>
+          <button class="close-btn" title="关闭预览" @click="closePreview">×</button>
         </div>
 
-        <div class="preview-body">
-          <img v-if="assetPreviewUrl(previewAsset)" :src="assetPreviewUrl(previewAsset)" :alt="assetFilename(previewAsset)" />
-          <div v-else class="empty-box">暂无预览图</div>
+        <div class="preview-body" @wheel="handlePreviewWheel">
+          <button
+            class="preview-nav preview-nav-prev"
+            type="button"
+            title="上一张照片"
+            :disabled="!canPreviewPrevious"
+            @click="showAdjacentPreviewAsset(-1)"
+          >
+            ‹
+          </button>
+          <div class="preview-image-stage">
+            <img v-if="assetPreviewUrl(previewAsset)" :src="assetPreviewUrl(previewAsset)" :alt="assetFilename(previewAsset)" />
+            <div v-else class="empty-box">暂无预览图</div>
+          </div>
+          <button
+            class="preview-nav preview-nav-next"
+            type="button"
+            title="下一张照片"
+            :disabled="!canPreviewNext"
+            @click="showAdjacentPreviewAsset(1)"
+          >
+            ›
+          </button>
         </div>
 
         <div class="preview-info">
-          <p><strong>拍摄时间：</strong>{{ formatDate(previewAsset.shot_at) }}</p>
-          <p><strong>是否有 GPS：</strong>{{ gpsText(previewAsset) }}</p>
-          <p><strong>GPS 来源：</strong>{{ gpsSourceText(previewAsset) }}</p>
-          <p><strong>GPS 状态：</strong>{{ gpsStatusText(previewAsset) }}</p>
-          <p><strong>GPS 坐标：</strong>{{ assetCoordinateText(previewAsset) }}</p>
-          <p><strong>处理状态：</strong>{{ assetStatusText(previewAsset) }}</p>
-          <p class="remark-full-text"><strong>备注：</strong>{{ assetRemarkText(previewAsset) }}</p>
-        </div>
-
-        <div class="preview-footer">
-          <button class="light-btn" @click="openMedia(assetOriginalUrl(previewAsset))">打开原图</button>
-          <button class="dark-btn" @click="closePreview">关闭</button>
+          <div>
+            <p><strong>拍摄时间：</strong>{{ formatDate(previewAsset.shot_at) }}</p>
+            <p><strong>是否有 GPS：</strong>{{ gpsText(previewAsset) }}</p>
+            <p><strong>GPS 来源：</strong>{{ gpsSourceText(previewAsset) }}</p>
+            <p><strong>GPS 状态：</strong>{{ gpsStatusText(previewAsset) }}</p>
+          </div>
+          <div>
+            <p><strong>GPS 坐标：</strong>{{ assetCoordinateText(previewAsset) }}</p>
+            <p><strong>处理状态：</strong>{{ assetStatusText(previewAsset) }}</p>
+            <p><strong>项目：</strong>{{ assetProjectName(previewAsset) }}</p>
+            <p class="preview-remark"><strong>备注：</strong>{{ assetRemarkText(previewAsset) }}</p>
+          </div>
         </div>
       </div>
     </div>
