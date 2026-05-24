@@ -6443,12 +6443,12 @@ onBeforeUnmount(() => {
                 <img v-if="assetThumbUrl(asset)" :src="assetThumbUrl(asset)" :alt="assetFilename(asset)" />
                 <div v-else class="map-point-group-thumb-empty">暂无缩略图</div>
                 <div class="map-point-group-info">
-                  <strong>{{ assetFilename(asset) }}</strong>
-                  <span :title="assetProjectName(asset)">
-                    项目：{{ assetProjectName(asset) }}
+                  <strong class="map-point-photo-name" :title="assetFilename(asset)">{{ assetFilename(asset) }}</strong>
+                  <span class="map-point-project-line" :title="assetProjectName(asset)">
+                    <span class="map-point-project-name">项目：{{ assetProjectName(asset) }}</span>
                     <em v-if="assetBelongsToCurrentProject(asset)" class="inline-current-tag">当前项目</em>
                   </span>
-                  <span>时间：{{ assetDisplayDate(asset) }}</span>
+                  <span class="map-point-time-line">时间：{{ assetDisplayDate(asset) }}</span>
                   <div class="map-point-group-actions">
                     <button class="primary-btn small-btn" @click="openMapPointGroupAsset(asset)">预览</button>
                     <button class="light-btn small-btn" @click="locateMapPointFromGroup(asset)">定位</button>
