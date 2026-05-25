@@ -1325,7 +1325,7 @@ function markerLabelForSingleAsset(asset, sourceFeature, fallbackIndex = 1) {
     case 'time':
       return markerDateLabel(asset)
     case 'project_sequence':
-      return `${projectName}-${projectSequenceNumber}`
+      return `${projectName}${projectSequenceNumber}`
     case 'remark':
       return markerRemarkLabel(asset)
     case 'project_point':
@@ -1375,56 +1375,79 @@ function markerLabelItemsForCluster(feature, clusteredFeatures) {
     })
 }
 
-function formatMarkerLabelList(values, totalCount, limit = 4, suffix = '个') {
-  const visibleValues = values.filter((value) => String(value || '').trim()).slice(0, limit)
+function uniqueMarkerLabelValues(values) {
+  const seen = new Set()
+  const result = []
+
+  for (const value of values) {
+    const text = String(value || '').trim()
+    if (!text || seen.has(text)) {
+      continue
+    }
+
+    seen.add(text)
+    result.push(text)
+  }
+
+  return result
+}
+
+function sortMarkerNumbers(values) {
+  return uniqueMarkerLabelValues(values).sort((left, right) => left.localeCompare(right, 'zh-CN', {
+    numeric: true,
+    sensitivity: 'base',
+  }))
+}
+
+function formatMarkerLabelList(values, { perLine = 0 } = {}) {
+  const visibleValues = uniqueMarkerLabelValues(values)
   if (visibleValues.length === 0) {
     return ''
   }
 
-  const text = visibleValues.join('、')
-  return totalCount > limit ? `${text} 等${totalCount}${suffix}` : text
-}
-
-function commonMarkerProjectName(items) {
-  const projectNames = Array.from(new Set(items.map((item) => item.projectName).filter(Boolean)))
-  return projectNames.length === 1 ? projectNames[0] : ''
-}
-
-function markerClusterNumberLabel(items, numberKey, suffix = '个') {
-  const commonProjectName = markerLabelOptions.value.mode === 'project_point' || markerLabelOptions.value.mode === 'project_sequence'
-    ? commonMarkerProjectName(items)
-    : ''
-  const numbers = items.map((item) => item[numberKey])
-
-  if (commonProjectName) {
-    return `${commonProjectName}${formatMarkerLabelList(numbers, items.length, 4, suffix)}`
+  if (!perLine || visibleValues.length <= perLine) {
+    return visibleValues.join('、')
   }
 
-  return formatMarkerLabelList(
-    items.map((item) => `${item.projectName}${item[numberKey]}`),
-    items.length,
-    4,
-    suffix,
-  )
+  const lines = []
+  for (let index = 0; index < visibleValues.length; index += perLine) {
+    lines.push(visibleValues.slice(index, index + perLine).join('、'))
+  }
+
+  return lines.join('\n')
+}
+
+function markerClusterGroupedNumberLabel(items, numberKey) {
+  const groups = new globalThis.Map()
+
+  for (const item of items) {
+    const projectName = String(item.projectName || '').trim()
+    const key = projectName || '__no_project__'
+    if (!groups.has(key)) {
+      groups.set(key, {
+        projectName,
+        numbers: [],
+      })
+    }
+
+    groups.get(key).numbers.push(item[numberKey])
+  }
+
+  return Array.from(groups.values())
+    .map((group) => {
+      const numbers = sortMarkerNumbers(group.numbers)
+      if (numbers.length === 0) {
+        return ''
+      }
+
+      return group.projectName ? `${group.projectName}${numbers.join('、')}` : numbers.join('、')
+    })
+    .filter(Boolean)
+    .join('\n')
 }
 
 function markerClusterTimeLabel(items) {
-  const timedItems = items
-    .map((item) => ({
-      timestamp: item.shotTimestamp ?? item.uploadTimestamp,
-      label: markerDateLabel(item.asset),
-    }))
-    .filter((item) => item.timestamp !== null && item.label)
-
-  if (timedItems.length === 0) {
-    return ''
-  }
-
-  if (timedItems.length <= 2) {
-    return timedItems.map((item) => item.label).join('、')
-  }
-
-  return `${timedItems[0].label} - ${timedItems[timedItems.length - 1].label}`
+  return formatMarkerLabelList(items.map((item) => markerDateLabel(item.asset)), { perLine: 2 })
 }
 
 function markerLabelForCluster(feature, clusteredFeatures) {
@@ -1435,22 +1458,22 @@ function markerLabelForCluster(feature, clusteredFeatures) {
 
   switch (markerLabelOptions.value.mode) {
     case 'point':
-      return formatMarkerLabelList(items.map((item) => item.pointNumber), items.length, 4, '个')
+      return sortMarkerNumbers(items.map((item) => item.pointNumber)).join('、')
     case 'filename':
-      return formatMarkerLabelList(items.map((item) => assetFilename(item.asset)), items.length, 3, '张')
+      return formatMarkerLabelList(items.map((item) => assetFilename(item.asset)), { perLine: 2 })
     case 'time':
       return markerClusterTimeLabel(items)
     case 'project_sequence':
-      return markerClusterNumberLabel(items, 'projectSequenceNumber', '张')
+      return markerClusterGroupedNumberLabel(items, 'projectSequenceNumber')
     case 'remark': {
       const remarks = items
         .map((item) => markerRemarkLabel(item.asset))
         .filter(Boolean)
-      return remarks.length > 0 ? formatMarkerLabelList(remarks, remarks.length, 2, '条') : '无备注'
+      return remarks.length > 0 ? formatMarkerLabelList(remarks, { perLine: 1 }) : '无备注'
     }
     case 'project_point':
     default:
-      return markerClusterNumberLabel(items, 'pointNumber', '个')
+      return markerClusterGroupedNumberLabel(items, 'pointNumber')
   }
 }
 
@@ -1461,18 +1484,18 @@ function markerExternalLabel(feature, clusteredFeatures, count) {
 
   const assets = clusteredFeatureAssets(feature)
   if (count > 1) {
-    return truncateMarkerLabel(markerLabelForCluster(feature, clusteredFeatures))
+    return markerLabelForCluster(feature, clusteredFeatures)
   }
 
   const sourceFeature = Array.isArray(clusteredFeatures) && clusteredFeatures.length > 0
     ? clusteredFeatures[0]
     : feature
   const asset = assets[0] || featureAssets(sourceFeature)[0]
-  return truncateMarkerLabel(markerLabelForSingleAsset(asset, sourceFeature, count))
+  return markerLabelForSingleAsset(asset, sourceFeature, count)
 }
 
 function markerLabelStyle(text, selected = false, current = false) {
-  const labelText = truncateMarkerLabel(text)
+  const labelText = String(text || '').trim()
   const size = markerLabelTextSize()
   const offset = markerLabelOffset()
   const withBackground = markerLabelOptions.value.background
@@ -1506,6 +1529,7 @@ function markerLabelStyle(text, selected = false, current = false) {
         offsetY: offset.offsetY,
         textAlign: offset.textAlign,
         textBaseline: 'middle',
+        lineHeight: 1.22,
         overflow: true,
       }),
     }))
