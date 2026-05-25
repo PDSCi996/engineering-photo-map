@@ -2442,7 +2442,8 @@ select:focus {
 }
 
 .map-marker-label-settings,
-.map-marker-cluster-settings {
+.map-marker-cluster-settings,
+.map-marker-style-settings {
   margin-top: 14px;
   padding: 12px;
   border: 1px solid #dbe3ef;
@@ -2450,7 +2451,8 @@ select:focus {
   background: #ffffff;
 }
 
-.map-marker-cluster-settings {
+.map-marker-cluster-settings,
+.map-marker-style-settings {
   margin-bottom: 12px;
 }
 

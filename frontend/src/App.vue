@@ -13,7 +13,7 @@ import { fromLonLat, toLonLat } from 'ol/proj'
 import Feature from 'ol/Feature'
 import Point from 'ol/geom/Point'
 import { boundingExtent, containsCoordinate } from 'ol/extent'
-import { Fill, Icon, Stroke, Style, Text } from 'ol/style'
+import { Circle as CircleStyle, Fill, Icon, Stroke, Style, Text } from 'ol/style'
 import ScaleLine from 'ol/control/ScaleLine'
 import { unByKey } from 'ol/Observable'
 
@@ -214,6 +214,8 @@ const MARKER_CLUSTER_STORAGE_KEYS = {
   radiusMeters: 'photoMap.markerCluster.radiusMeters',
 }
 
+const POINT_MARKER_STYLE_STORAGE_KEY = 'photo-map-point-marker-style'
+
 // 点位标签用于主地图交互层，打印预览通过当前地图截图同步呈现。
 const markerLabelModeOptions = [
   { value: 'none', label: '不显示' },
@@ -249,6 +251,11 @@ const markerClusterRadiusOptions = [
   { value: 1000, label: '1000 米' },
   { value: 2000, label: '2000 米' },
   { value: 5000, label: '5000 米' },
+]
+
+const pointMarkerStyleOptions = [
+  { value: 'pin', label: '指针' },
+  { value: 'dot', label: '小圆点' },
 ]
 
 function storedOptionValue(key, options, fallback) {
@@ -301,6 +308,14 @@ function saveMarkerClusterOptions() {
   }
 }
 
+function savePointMarkerStyle() {
+  try {
+    window.localStorage.setItem(POINT_MARKER_STYLE_STORAGE_KEY, pointMarkerStyle.value)
+  } catch {
+    // 点位样式是轻量偏好设置，localStorage 不可用时不影响地图主功能。
+  }
+}
+
 const markerLabelOptions = ref({
   enabled: storedBooleanValue(MARKER_LABEL_STORAGE_KEYS.enabled, false),
   mode: storedOptionValue(MARKER_LABEL_STORAGE_KEYS.mode, markerLabelModeOptions, 'project_point'),
@@ -314,8 +329,14 @@ const markerClusterOptions = ref({
   radiusMeters: storedNumberOptionValue(MARKER_CLUSTER_STORAGE_KEYS.radiusMeters, markerClusterRadiusOptions, 20),
 })
 
+const pointMarkerStyle = ref(storedOptionValue(POINT_MARKER_STYLE_STORAGE_KEY, pointMarkerStyleOptions, 'pin'))
+
 const markerClusterStatusText = computed(() => {
   return markerClusterOptions.value.enabled ? `开启 / ${markerClusterOptions.value.radiusMeters}米` : '关闭'
+})
+
+const pointMarkerStyleText = computed(() => {
+  return pointMarkerStyleOptions.find((option) => option.value === pointMarkerStyle.value)?.label || '指针'
 })
 
 const printMapScaleOptions = [
@@ -525,7 +546,7 @@ const printMapElementText = computed(() => {
 })
 
 const printMapOptionText = computed(() => {
-  return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapQualityText.value} / ${printMapScaleText.value} / ${printMapRangeText.value} / 聚合：${markerClusterStatusText.value} / 显示：${printMapElementText.value}`
+  return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapQualityText.value} / ${printMapScaleText.value} / ${printMapRangeText.value} / 点位：${pointMarkerStyleText.value} / 聚合：${markerClusterStatusText.value} / 显示：${printMapElementText.value}`
 })
 
 const printPhotoOptionText = computed(() => {
@@ -1274,6 +1295,25 @@ const manualGpsDraftStyle = new Style({
   }),
 })
 
+const manualGpsDraftDotStyle = new Style({
+  image: new CircleStyle({
+    radius: 7,
+    fill: new Fill({ color: '#f97316' }),
+    stroke: new Stroke({ color: '#ffffff', width: 3 }),
+  }),
+  text: new Text({
+    text: '补点',
+    font: '800 12px sans-serif',
+    fill: new Fill({ color: '#c2410c' }),
+    stroke: new Stroke({ color: '#ffffff', width: 3 }),
+    offsetY: -22,
+  }),
+})
+
+function manualGpsDraftStyleForCurrentMarkerShape() {
+  return pointMarkerStyle.value === 'dot' ? manualGpsDraftDotStyle : manualGpsDraftStyle
+}
+
 const markerCountStyleCache = new globalThis.Map()
 
 function markerCountLabel(count) {
@@ -1310,6 +1350,20 @@ function markerLabelTextSize() {
 }
 
 function markerLabelOffset() {
+  if (pointMarkerStyle.value === 'dot') {
+    switch (markerLabelOptions.value.position) {
+      case 'left':
+        return { offsetX: -14, offsetY: 0, textAlign: 'right' }
+      case 'top':
+        return { offsetX: 0, offsetY: -18, textAlign: 'center' }
+      case 'bottom':
+        return { offsetX: 0, offsetY: 18, textAlign: 'center' }
+      case 'right':
+      default:
+        return { offsetX: 14, offsetY: 0, textAlign: 'left' }
+    }
+  }
+
   switch (markerLabelOptions.value.position) {
     case 'left':
       return { offsetX: -28, offsetY: -34, textAlign: 'right' }
@@ -1616,34 +1670,57 @@ function markerLabelStyle(text, selected = false, current = false) {
 
 function markerStyleForCount(count, selected = false, kind = 'cluster', current = false, externalLabel = '') {
   const label = kind === 'single' ? '' : markerCountLabel(count)
-  const key = `${kind}:${selected ? 'selected' : 'normal'}:${current ? 'current' : 'other'}:${label}:pin`
+  const markerShape = pointMarkerStyle.value === 'dot' ? 'dot' : 'pin'
+  const key = `${kind}:${selected ? 'selected' : 'normal'}:${current ? 'current' : 'other'}:${label}:${markerShape}`
 
   if (!markerCountStyleCache.has(key)) {
     const fillColor = selected ? '#f97316' : current ? '#ef4444' : '#2563eb'
     const labelColor = selected ? '#c2410c' : current ? '#b91c1c' : '#1d4ed8'
-    const scale = selected ? 1.14 : kind === 'single' ? 0.98 : 1
+    const clusterRadius = label.length > 2 ? 15 : 13
+    const dotRadius = kind === 'cluster'
+      ? (selected ? clusterRadius + 2 : clusterRadius)
+      : (selected ? 7 : 5)
 
-    markerCountStyleCache.set(key, new Style({
-      image: new Icon({
-        src: `data:image/svg+xml;charset=UTF-8,${pointerMarkerSvgForColor(fillColor)}`,
-        anchor: [0.5, 1],
-        anchorXUnits: 'fraction',
-        anchorYUnits: 'fraction',
-        scale,
-      }),
-      text: new Text({
-        text: label,
-        font: label.length > 2 ? '800 10px sans-serif' : '800 12px sans-serif',
-        fill: new Fill({
-          color: labelColor,
+    if (markerShape === 'dot') {
+      markerCountStyleCache.set(key, new Style({
+        image: new CircleStyle({
+          radius: dotRadius,
+          fill: new Fill({ color: fillColor }),
+          stroke: new Stroke({ color: '#ffffff', width: selected ? 3 : 2 }),
         }),
-        stroke: new Stroke({
-          color: '#ffffff',
-          width: selected ? 3 : 2,
+        text: new Text({
+          text: label,
+          font: label.length > 2 ? '800 9px sans-serif' : '800 11px sans-serif',
+          fill: new Fill({ color: '#ffffff' }),
+          stroke: new Stroke({ color: selected ? '#9a3412' : current ? '#991b1b' : '#1d4ed8', width: 2 }),
+          offsetY: 0,
         }),
-        offsetY: -27,
-      }),
-    }))
+      }))
+    } else {
+      const scale = selected ? 1.14 : kind === 'single' ? 0.98 : 1
+
+      markerCountStyleCache.set(key, new Style({
+        image: new Icon({
+          src: `data:image/svg+xml;charset=UTF-8,${pointerMarkerSvgForColor(fillColor)}`,
+          anchor: [0.5, 1],
+          anchorXUnits: 'fraction',
+          anchorYUnits: 'fraction',
+          scale,
+        }),
+        text: new Text({
+          text: label,
+          font: label.length > 2 ? '800 10px sans-serif' : '800 12px sans-serif',
+          fill: new Fill({
+            color: labelColor,
+          }),
+          stroke: new Stroke({
+            color: '#ffffff',
+            width: selected ? 3 : 2,
+          }),
+          offsetY: -27,
+        }),
+      }))
+    }
   }
 
   const pinStyle = markerCountStyleCache.get(key)
@@ -2024,7 +2101,7 @@ function ensureManualGpsLayer() {
   if (!manualGpsLayer) {
     manualGpsLayer = new VectorLayer({
       source: manualGpsSource,
-      style: manualGpsDraftStyle,
+      style: () => manualGpsDraftStyleForCurrentMarkerShape(),
     })
   }
 
@@ -6692,6 +6769,21 @@ watch(markerClusterOptions, () => {
   updateMapMarkers(false)
 }, { deep: true })
 
+watch(pointMarkerStyle, (value) => {
+  const normalized = pointMarkerStyleOptions.some((option) => option.value === value) ? value : 'pin'
+  if (normalized !== value) {
+    pointMarkerStyle.value = normalized
+    return
+  }
+
+  savePointMarkerStyle()
+  markerCountStyleCache.clear()
+  refreshMarkerStyles()
+  if (manualGpsLayer) {
+    manualGpsLayer.changed()
+  }
+})
+
 function selectAsset(asset) {
   selectedAssetId.value = asset?.id ?? null
   refreshMarkerStyles()
@@ -9402,6 +9494,25 @@ onBeforeUnmount(() => {
                     </select>
                   </label>
                   <p class="panel-muted">当前聚合：{{ markerClusterStatusText }}</p>
+                </section>
+                <section class="map-marker-style-settings" aria-label="点位样式设置">
+                  <div class="map-marker-label-heading">
+                    <strong>点位样式</strong>
+                    <span>控制地图上照片点位的显示形态</span>
+                  </div>
+                  <label class="map-marker-label-row">
+                    <span>显示形态</span>
+                    <select v-model="pointMarkerStyle">
+                      <option
+                        v-for="option in pointMarkerStyleOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <p class="panel-muted">当前样式：{{ pointMarkerStyleText }}</p>
                 </section>
                 <p class="panel-muted">后续版本可继续增加道路、管网、井盖、施工范围等图层图例。</p>
               </div>
