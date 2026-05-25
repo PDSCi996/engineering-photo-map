@@ -201,6 +201,78 @@ function isVectorBasemapKey(value) {
   return value === 'vector-colorful' || value === 'vector-territory'
 }
 
+const MARKER_LABEL_STORAGE_KEYS = {
+  enabled: 'photoMap.markerLabel.enabled',
+  mode: 'photoMap.markerLabel.mode',
+  position: 'photoMap.markerLabel.position',
+  size: 'photoMap.markerLabel.size',
+  background: 'photoMap.markerLabel.background',
+}
+
+// 点位标签先作用于主地图交互层；打印预览标签导出后续版本再增强。
+const markerLabelModeOptions = [
+  { value: 'none', label: '不显示' },
+  { value: 'point', label: '点位编号' },
+  { value: 'project_point', label: '项目名 + 点位编号' },
+  { value: 'filename', label: '照片文件名' },
+  { value: 'time', label: '拍摄时间' },
+  { value: 'project_sequence', label: '项目名 + 拍摄序号' },
+  { value: 'remark', label: '备注' },
+]
+
+const markerLabelPositionOptions = [
+  { value: 'right', label: '右侧' },
+  { value: 'left', label: '左侧' },
+  { value: 'top', label: '上方' },
+  { value: 'bottom', label: '下方' },
+]
+
+const markerLabelSizeOptions = [
+  { value: 'small', label: '小' },
+  { value: 'medium', label: '中' },
+  { value: 'large', label: '大' },
+]
+
+function storedOptionValue(key, options, fallback) {
+  try {
+    const value = window.localStorage.getItem(key)
+    return options.some((option) => option.value === value) ? value : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function storedBooleanValue(key, fallback) {
+  try {
+    const value = window.localStorage.getItem(key)
+    if (value === 'true') return true
+    if (value === 'false') return false
+    return fallback
+  } catch {
+    return fallback
+  }
+}
+
+function saveMarkerLabelOptions() {
+  try {
+    window.localStorage.setItem(MARKER_LABEL_STORAGE_KEYS.enabled, String(markerLabelOptions.value.enabled))
+    window.localStorage.setItem(MARKER_LABEL_STORAGE_KEYS.mode, markerLabelOptions.value.mode)
+    window.localStorage.setItem(MARKER_LABEL_STORAGE_KEYS.position, markerLabelOptions.value.position)
+    window.localStorage.setItem(MARKER_LABEL_STORAGE_KEYS.size, markerLabelOptions.value.size)
+    window.localStorage.setItem(MARKER_LABEL_STORAGE_KEYS.background, String(markerLabelOptions.value.background))
+  } catch {
+    // 标签显示是轻量偏好设置，localStorage 不可用时不影响地图主功能。
+  }
+}
+
+const markerLabelOptions = ref({
+  enabled: storedBooleanValue(MARKER_LABEL_STORAGE_KEYS.enabled, false),
+  mode: storedOptionValue(MARKER_LABEL_STORAGE_KEYS.mode, markerLabelModeOptions, 'project_point'),
+  position: storedOptionValue(MARKER_LABEL_STORAGE_KEYS.position, markerLabelPositionOptions, 'right'),
+  size: storedOptionValue(MARKER_LABEL_STORAGE_KEYS.size, markerLabelSizeOptions, 'medium'),
+  background: storedBooleanValue(MARKER_LABEL_STORAGE_KEYS.background, true),
+})
+
 const printMapScaleOptions = [
   { value: 2, name: '2x 普通' },
   { value: 4, name: '4x 高清，推荐' },
@@ -1168,9 +1240,283 @@ function markerCountLabel(count) {
   return String(count)
 }
 
-function markerStyleForCount(count, selected = false, kind = 'cluster', current = false) {
+function paddedMarkerNumber(value) {
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) {
+    return String(value || '')
+  }
+
+  return String(Math.max(0, Math.trunc(numeric))).padStart(3, '0')
+}
+
+function markerLabelIsEnabled() {
+  return markerLabelOptions.value.enabled && markerLabelOptions.value.mode !== 'none'
+}
+
+function markerLabelTextSize() {
+  switch (markerLabelOptions.value.size) {
+    case 'small':
+      return 11
+    case 'large':
+      return 14
+    case 'medium':
+    default:
+      return 12
+  }
+}
+
+function markerLabelOffset() {
+  switch (markerLabelOptions.value.position) {
+    case 'left':
+      return { offsetX: -28, offsetY: -34, textAlign: 'right' }
+    case 'top':
+      return { offsetX: 0, offsetY: -60, textAlign: 'center' }
+    case 'bottom':
+      return { offsetX: 0, offsetY: 12, textAlign: 'center' }
+    case 'right':
+    default:
+      return { offsetX: 28, offsetY: -34, textAlign: 'left' }
+  }
+}
+
+function truncateMarkerLabel(text) {
+  const value = String(text || '').trim()
+  if (value.length <= 28) {
+    return value
+  }
+
+  return `${value.slice(0, 27)}…`
+}
+
+function markerDateLabel(asset) {
+  const value = asset?.shot_at || asset?.taken_at || asset?.takenAt || asset?.captured_at || asset?.exif_time || asset?.photo_time || asset?.created_at || asset?.createdAt
+  return value ? formatDate(value) : ''
+}
+
+function markerRemarkLabel(asset) {
+  const value = assetRemarkText(asset)
+  return value === '-' ? '' : value
+}
+
+function markerProjectName(asset) {
+  const name = assetProjectName(asset)
+  return name && name !== '-' ? name : '未分项目'
+}
+
+function markerPointNumberForFeature(feature, fallback = 1) {
+  const mapLabel = feature?.get('map_label')
+  return paddedMarkerNumber(mapLabel || fallback)
+}
+
+function markerLabelForSingleAsset(asset, sourceFeature, fallbackIndex = 1) {
+  if (!asset) {
+    return ''
+  }
+
+  const pointNumber = markerPointNumberForFeature(sourceFeature, fallbackIndex)
+  const projectSequenceNumber = paddedMarkerNumber(sourceFeature?.get('project_sequence_label') || fallbackIndex)
+  const projectName = markerProjectName(asset)
+
+  switch (markerLabelOptions.value.mode) {
+    case 'point':
+      return pointNumber
+    case 'filename':
+      return assetFilename(asset)
+    case 'time':
+      return markerDateLabel(asset)
+    case 'project_sequence':
+      return `${projectName}-${projectSequenceNumber}`
+    case 'remark':
+      return markerRemarkLabel(asset)
+    case 'project_point':
+    default:
+      return `${projectName}${pointNumber}`
+  }
+}
+
+function markerSourceFeaturesForLabel(feature, clusteredFeatures) {
+  if (Array.isArray(clusteredFeatures) && clusteredFeatures.length > 0) {
+    return clusteredFeatures
+  }
+
+  return feature ? [feature] : []
+}
+
+function markerLabelItemsForCluster(feature, clusteredFeatures) {
+  return markerSourceFeaturesForLabel(feature, clusteredFeatures)
+    .flatMap((sourceFeature, index) => {
+      const assets = featureAssets(sourceFeature)
+      return assets.map((asset) => ({
+        asset,
+        sourceFeature,
+        pointNumber: markerPointNumberForFeature(sourceFeature, index + 1),
+        projectSequenceNumber: paddedMarkerNumber(sourceFeature?.get('project_sequence_label') || index + 1),
+        projectName: markerProjectName(asset),
+        shotTimestamp: assetShotTimestamp(asset),
+        uploadTimestamp: assetUploadTimestamp(asset),
+      }))
+    })
+    .sort((left, right) => {
+      const leftTime = left.shotTimestamp ?? left.uploadTimestamp
+      const rightTime = right.shotTimestamp ?? right.uploadTimestamp
+      if (leftTime !== null && rightTime !== null && leftTime !== rightTime) {
+        return leftTime - rightTime
+      }
+
+      const filenameCompare = assetFilename(left.asset).localeCompare(assetFilename(right.asset), 'zh-CN', {
+        numeric: true,
+        sensitivity: 'base',
+      })
+      if (filenameCompare !== 0) {
+        return filenameCompare
+      }
+
+      return Number(left.asset?.id || 0) - Number(right.asset?.id || 0)
+    })
+}
+
+function formatMarkerLabelList(values, totalCount, limit = 4, suffix = '个') {
+  const visibleValues = values.filter((value) => String(value || '').trim()).slice(0, limit)
+  if (visibleValues.length === 0) {
+    return ''
+  }
+
+  const text = visibleValues.join('、')
+  return totalCount > limit ? `${text} 等${totalCount}${suffix}` : text
+}
+
+function commonMarkerProjectName(items) {
+  const projectNames = Array.from(new Set(items.map((item) => item.projectName).filter(Boolean)))
+  return projectNames.length === 1 ? projectNames[0] : ''
+}
+
+function markerClusterNumberLabel(items, numberKey, suffix = '个') {
+  const commonProjectName = markerLabelOptions.value.mode === 'project_point' || markerLabelOptions.value.mode === 'project_sequence'
+    ? commonMarkerProjectName(items)
+    : ''
+  const numbers = items.map((item) => item[numberKey])
+
+  if (commonProjectName) {
+    return `${commonProjectName}${formatMarkerLabelList(numbers, items.length, 4, suffix)}`
+  }
+
+  return formatMarkerLabelList(
+    items.map((item) => `${item.projectName}${item[numberKey]}`),
+    items.length,
+    4,
+    suffix,
+  )
+}
+
+function markerClusterTimeLabel(items) {
+  const timedItems = items
+    .map((item) => ({
+      timestamp: item.shotTimestamp ?? item.uploadTimestamp,
+      label: markerDateLabel(item.asset),
+    }))
+    .filter((item) => item.timestamp !== null && item.label)
+
+  if (timedItems.length === 0) {
+    return ''
+  }
+
+  if (timedItems.length <= 2) {
+    return timedItems.map((item) => item.label).join('、')
+  }
+
+  return `${timedItems[0].label} - ${timedItems[timedItems.length - 1].label}`
+}
+
+function markerLabelForCluster(feature, clusteredFeatures) {
+  const items = markerLabelItemsForCluster(feature, clusteredFeatures)
+  if (items.length === 0) {
+    return ''
+  }
+
+  switch (markerLabelOptions.value.mode) {
+    case 'point':
+      return formatMarkerLabelList(items.map((item) => item.pointNumber), items.length, 4, '个')
+    case 'filename':
+      return formatMarkerLabelList(items.map((item) => assetFilename(item.asset)), items.length, 3, '张')
+    case 'time':
+      return markerClusterTimeLabel(items)
+    case 'project_sequence':
+      return markerClusterNumberLabel(items, 'projectSequenceNumber', '张')
+    case 'remark': {
+      const remarks = items
+        .map((item) => markerRemarkLabel(item.asset))
+        .filter(Boolean)
+      return remarks.length > 0 ? formatMarkerLabelList(remarks, remarks.length, 2, '条') : '无备注'
+    }
+    case 'project_point':
+    default:
+      return markerClusterNumberLabel(items, 'pointNumber', '个')
+  }
+}
+
+function markerExternalLabel(feature, clusteredFeatures, count) {
+  if (!markerLabelIsEnabled()) {
+    return ''
+  }
+
+  const assets = clusteredFeatureAssets(feature)
+  if (count > 1) {
+    return truncateMarkerLabel(markerLabelForCluster(feature, clusteredFeatures))
+  }
+
+  const sourceFeature = Array.isArray(clusteredFeatures) && clusteredFeatures.length > 0
+    ? clusteredFeatures[0]
+    : feature
+  const asset = assets[0] || featureAssets(sourceFeature)[0]
+  return truncateMarkerLabel(markerLabelForSingleAsset(asset, sourceFeature, count))
+}
+
+function markerLabelStyle(text, selected = false, current = false) {
+  const labelText = truncateMarkerLabel(text)
+  const size = markerLabelTextSize()
+  const offset = markerLabelOffset()
+  const withBackground = markerLabelOptions.value.background
+  const key = [
+    'label',
+    selected ? 'selected' : 'normal',
+    current ? 'current' : 'other',
+    markerLabelOptions.value.position,
+    markerLabelOptions.value.size,
+    withBackground ? 'bg' : 'plain',
+    labelText,
+  ].join(':')
+
+  if (!markerCountStyleCache.has(key)) {
+    markerCountStyleCache.set(key, new Style({
+      text: new Text({
+        text: labelText,
+        font: `700 ${size}px "Microsoft YaHei", "PingFang SC", sans-serif`,
+        fill: new Fill({ color: selected ? '#9a3412' : current ? '#991b1b' : '#0f172a' }),
+        stroke: withBackground
+          ? undefined
+          : new Stroke({ color: '#ffffff', width: 4 }),
+        backgroundFill: withBackground
+          ? new Fill({ color: selected ? 'rgba(255, 247, 237, 0.94)' : current ? 'rgba(254, 242, 242, 0.94)' : 'rgba(255, 255, 255, 0.92)' })
+          : undefined,
+        backgroundStroke: withBackground
+          ? new Stroke({ color: selected ? '#fed7aa' : current ? '#fecaca' : '#dbe3ef', width: 1 })
+          : undefined,
+        padding: withBackground ? [3, 7, 3, 7] : [0, 0, 0, 0],
+        offsetX: offset.offsetX,
+        offsetY: offset.offsetY,
+        textAlign: offset.textAlign,
+        textBaseline: 'middle',
+        overflow: true,
+      }),
+    }))
+  }
+
+  return markerCountStyleCache.get(key)
+}
+
+function markerStyleForCount(count, selected = false, kind = 'cluster', current = false, externalLabel = '') {
   const label = markerCountLabel(count)
-  const key = `${kind}:${selected ? 'selected' : 'normal'}:${current ? 'current' : 'other'}:${label}`
+  const key = `${kind}:${selected ? 'selected' : 'normal'}:${current ? 'current' : 'other'}:${label}:pin`
 
   if (!markerCountStyleCache.has(key)) {
     const fillColor = selected ? '#f97316' : current ? '#ef4444' : '#2563eb'
@@ -1200,7 +1546,12 @@ function markerStyleForCount(count, selected = false, kind = 'cluster', current 
     }))
   }
 
-  return markerCountStyleCache.get(key)
+  const pinStyle = markerCountStyleCache.get(key)
+  if (!externalLabel) {
+    return pinStyle
+  }
+
+  return [pinStyle, markerLabelStyle(externalLabel, selected, current)]
 }
 
 function singleMarkerLabelFromCluster(clusteredFeatures, feature) {
@@ -1260,13 +1611,14 @@ function markerStyleFunction(feature) {
   const count = assets.length || (Array.isArray(clusteredFeatures) ? clusteredFeatures.length : Number(feature.get('point_count') || 1))
   const selected = clusteredFeatureHasSelected(clusteredFeatures, feature)
   const current = clusteredFeatureHasCurrentProject(clusteredFeatures, feature)
+  const externalLabel = markerExternalLabel(feature, clusteredFeatures, count)
 
   if (count > 1) {
-    return markerStyleForCount(count, selected, 'cluster', current)
+    return markerStyleForCount(count, selected, 'cluster', current, externalLabel)
   }
 
   const singleLabel = singleMarkerLabelFromCluster(clusteredFeatures, feature)
-  return markerStyleForCount(singleLabel, selected, 'single', current)
+  return markerStyleForCount(singleLabel, selected, 'single', current, externalLabel)
 }
 
 function parseCoordinate(value) {
@@ -1527,6 +1879,7 @@ function updateMapMarkers(shouldFit = false) {
   const coordinates = []
 
   let mapLabelIndex = 1
+  const projectSequenceCounters = new globalThis.Map()
 
   for (const asset of mapAssets.value || []) {
     if (!isValidMapAsset(asset)) {
@@ -1539,11 +1892,15 @@ function updateMapMarkers(shouldFit = false) {
     const feature = new Feature({
       geometry: new Point(coordinate),
     })
+    const projectSequenceKey = assetProjectId(asset) || markerProjectName(asset)
+    const projectSequenceIndex = (projectSequenceCounters.get(projectSequenceKey) || 0) + 1
+    projectSequenceCounters.set(projectSequenceKey, projectSequenceIndex)
 
     feature.set('asset', asset)
     feature.set('assets', [asset])
     feature.set('point_count', 1)
     feature.set('map_label', mapLabelIndex)
+    feature.set('project_sequence_label', projectSequenceIndex)
     mapLabelIndex += 1
     mapMarkerSource.addFeature(feature)
     coordinates.push(coordinate)
@@ -6087,6 +6444,12 @@ function refreshMarkerStyles() {
   }
 }
 
+watch(markerLabelOptions, () => {
+  saveMarkerLabelOptions()
+  markerCountStyleCache.clear()
+  refreshMarkerStyles()
+}, { deep: true })
+
 function selectAsset(asset) {
   selectedAssetId.value = asset?.id ?? null
   refreshMarkerStyles()
@@ -8719,6 +9082,56 @@ onBeforeUnmount(() => {
                   </strong>
                   <span>{{ item.note }}</span>
                 </button>
+                <section class="map-marker-label-settings" aria-label="点位标签设置">
+                  <div class="map-marker-label-heading">
+                    <strong>点位标签</strong>
+                    <span>控制地图点位旁边显示的文字</span>
+                  </div>
+                  <label class="map-marker-label-toggle">
+                    <input v-model="markerLabelOptions.enabled" type="checkbox" />
+                    <span>显示点位标签</span>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>标签内容</span>
+                    <select v-model="markerLabelOptions.mode">
+                      <option
+                        v-for="option in markerLabelModeOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>标签位置</span>
+                    <select v-model="markerLabelOptions.position">
+                      <option
+                        v-for="option in markerLabelPositionOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>标签大小</span>
+                    <select v-model="markerLabelOptions.size">
+                      <option
+                        v-for="option in markerLabelSizeOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label class="map-marker-label-toggle">
+                    <input v-model="markerLabelOptions.background" type="checkbox" />
+                    <span>显示浅色背景</span>
+                  </label>
+                </section>
               </div>
 
               <div v-else-if="mapUiPanel === 'legend'" class="osm-panel-body legend-list">

@@ -2441,6 +2441,78 @@ select:focus {
   box-shadow: inset 4px 0 0 var(--pm-blue);
 }
 
+.map-marker-label-settings {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid #dbe3ef;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.map-marker-label-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 10px;
+}
+
+.map-marker-label-heading strong {
+  color: #0f172a;
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.map-marker-label-heading span {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.map-marker-label-toggle,
+.map-marker-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  color: #334155;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.map-marker-label-toggle {
+  justify-content: flex-start;
+}
+
+.map-marker-label-toggle input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+
+.map-marker-label-row > span {
+  flex: 0 0 72px;
+  color: #475569;
+}
+
+.map-marker-label-row select {
+  min-width: 0;
+  flex: 1 1 auto;
+  height: 30px;
+  padding: 4px 28px 4px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #0f172a;
+  font-size: 13px;
+}
+
+.map-marker-label-row select:focus {
+  outline: 2px solid rgba(96, 165, 250, 0.28);
+  border-color: #93c5fd;
+  background: #ffffff;
+}
+
 .legend-list p {
   display: flex;
   align-items: center;
