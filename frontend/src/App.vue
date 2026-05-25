@@ -50,8 +50,12 @@ let maplibreInstance = null
 let maplibreLoaderPromise = null
 let maplibreSyncFrame = null
 let maplibreSyncEventKeys = []
+let maplibreEventHandlers = []
 let maplibreLoadSerial = 0
 let maplibreLoadTimeout = null
+let maplibreLoadTimeoutRequestId = null
+let currentBasemapRequestId = 0
+let activeBasemapRequestId = 0
 let vectorMapDestroying = false
 let maplibreSyncDebugCount = 0
 
@@ -203,14 +207,18 @@ function loadStoredBasemapKey() {
   }
 }
 
-const activeBasemap = ref(loadStoredBasemapKey())
+const initialBasemapKey = loadStoredBasemapKey()
+const activeBasemap = ref('standard')
 const isVectorBasemapActive = computed(() => isVectorBasemapKey(activeBasemap.value))
 const maplibreErrorMessage = ref('')
 const vectorMapInitializing = ref(false)
 const vectorMapLoaded = ref(false)
 const vectorMapFailed = ref(false)
 const vectorMapFallbackTriggered = ref(false)
+const vectorBasemapReady = ref(false)
 const currentVectorBasemapKey = ref(null)
+const pendingBasemap = ref(null)
+const lastSuccessfulBasemap = ref('standard')
 const currentPageUrl = computed(() => window.location.href)
 
 const fileInputRef = ref(null)
@@ -2936,12 +2944,85 @@ function territoryDebugError(message, payload = undefined) {
   console.error(`[MapLibreTerritoryDebug] ${message}`, payload)
 }
 
+function maplibreSwitchDebug(message, payload = undefined) {
+  if (payload === undefined) {
+    console.log(`[MapLibreSwitchDebug] ${message}`)
+    return
+  }
+
+  console.log(`[MapLibreSwitchDebug] ${message}`, payload)
+}
+
+function maplibreSwitchWarn(message, payload = undefined) {
+  if (payload === undefined) {
+    console.warn(`[MapLibreSwitchDebug] ${message}`)
+    return
+  }
+
+  console.warn(`[MapLibreSwitchDebug] ${message}`, payload)
+}
+
 function saveBasemapKey(key) {
   try {
     window.localStorage.setItem(BASEMAP_STORAGE_KEY, key)
   } catch {
     // localStorage may be unavailable; keep the map usable.
   }
+}
+
+function maplibreSwitchSnapshot(requestId = currentBasemapRequestId, targetBasemap = pendingBasemap.value) {
+  return {
+    requestId,
+    targetBasemap,
+    activeBasemap: activeBasemap.value,
+    pendingBasemap: pendingBasemap.value,
+    lastSuccessfulBasemap: lastSuccessfulBasemap.value,
+    activeBasemapRequestId,
+    currentBasemapRequestId,
+    isStale: requestId !== currentBasemapRequestId,
+    isDestroyingVectorMap: vectorMapDestroying,
+  }
+}
+
+function clearMaplibreLoadTimeout(reason, requestId = currentBasemapRequestId) {
+  if (!maplibreLoadTimeout) {
+    return
+  }
+
+  maplibreSwitchDebug('clear old timeout', {
+    reason,
+    timeoutRequestId: maplibreLoadTimeoutRequestId,
+    ...maplibreSwitchSnapshot(requestId),
+  })
+  clearTimeout(maplibreLoadTimeout)
+  maplibreLoadTimeout = null
+  maplibreLoadTimeoutRequestId = null
+}
+
+function beginBasemapRequest(targetBasemap, options = {}) {
+  currentBasemapRequestId += 1
+  const requestId = currentBasemapRequestId
+  pendingBasemap.value = targetBasemap
+  vectorMapFallbackTriggered.value = false
+  vectorBasemapReady.value = false
+  maplibreErrorMessage.value = ''
+  clearMaplibreLoadTimeout('new basemap request', requestId)
+  maplibreSwitchDebug('start request', {
+    persist: options.persist !== false,
+    ...maplibreSwitchSnapshot(requestId, targetBasemap),
+  })
+  return requestId
+}
+
+function isStaleBasemapRequest(requestId, targetBasemap, reason) {
+  const stale = requestId !== currentBasemapRequestId
+  if (stale) {
+    maplibreSwitchWarn('ignore stale callback', {
+      reason,
+      ...maplibreSwitchSnapshot(requestId, targetBasemap),
+    })
+  }
+  return stale
 }
 
 function maplibreContainerSnapshot() {
@@ -2956,11 +3037,16 @@ function maplibreContainerSnapshot() {
 
   return {
     activeBasemap: activeBasemap.value,
+    pendingBasemap: pendingBasemap.value,
+    lastSuccessfulBasemap: lastSuccessfulBasemap.value,
+    currentBasemapRequestId,
+    activeBasemapRequestId,
     currentVectorBasemapKey: currentVectorBasemapKey.value,
     vectorMapInitializing: vectorMapInitializing.value,
     vectorMapLoaded: vectorMapLoaded.value,
     vectorMapFailed: vectorMapFailed.value,
     vectorMapFallbackTriggered: vectorMapFallbackTriggered.value,
+    vectorBasemapReady: vectorBasemapReady.value,
     vectorMapDestroying,
     containerExists: Boolean(container),
     containerWidth: Math.round(containerRect?.width || 0),
@@ -2979,6 +3065,157 @@ function maplibreContainerSnapshot() {
     loaded: Boolean(maplibreInstance?.loaded?.()),
     styleLoaded: Boolean(maplibreInstance?.isStyleLoaded?.()),
   }
+}
+
+function vectorBasemapEvidence(signals = {}) {
+  const snapshot = maplibreContainerSnapshot()
+  const canvasOk = Boolean(snapshot.canvasWidth && snapshot.canvasHeight)
+  const styleOk = Boolean(snapshot.sourceCount && snapshot.layerCount)
+  const targetBasemap = signals.targetBasemap || pendingBasemap.value || currentVectorBasemapKey.value
+  const reasons = []
+
+  if (vectorBasemapReady.value) {
+    reasons.push('vector-ready-state')
+  }
+
+  if (targetBasemap && isVectorBasemapKey(targetBasemap)
+    && (activeBasemap.value === targetBasemap || lastSuccessfulBasemap.value === targetBasemap)) {
+    reasons.push('target-already-active-or-successful')
+  }
+
+  if (canvasOk && styleOk && (signals.sawLoad || signals.sawStyleData)) {
+    reasons.push('style-event-with-canvas')
+  }
+
+  if (canvasOk && styleOk && (signals.sawSourceData || signals.sawTileData || signals.sawLoadedTile)) {
+    reasons.push('source-event-with-canvas')
+  }
+
+  if (canvasOk && styleOk && signals.tileProbeOk
+    && (signals.sawStyleData || signals.sawSourceData || signals.sawLoad)) {
+    reasons.push('tile-probe-and-maplibre-events')
+  }
+
+  return {
+    ready: reasons.length > 0,
+    reasons,
+    canvasOk,
+    styleOk,
+    snapshot,
+  }
+}
+
+function markVectorBasemapReady(requestId, targetBasemap, reason, options = {}) {
+  if (isStaleBasemapRequest(requestId, targetBasemap, reason)) {
+    return false
+  }
+
+  const snapshot = maplibreContainerSnapshot()
+  if (!snapshot.canvasWidth || !snapshot.canvasHeight || !snapshot.sourceCount || !snapshot.layerCount) {
+    maplibreSwitchWarn('vector basemap ready deferred', {
+      reason,
+      snapshot,
+      ...maplibreSwitchSnapshot(requestId, targetBasemap),
+    })
+    return false
+  }
+
+  clearMaplibreLoadTimeout('vector basemap ready', requestId)
+  vectorMapInitializing.value = false
+  vectorMapLoaded.value = true
+  vectorMapFailed.value = false
+  vectorMapFallbackTriggered.value = false
+  vectorBasemapReady.value = true
+  currentVectorBasemapKey.value = targetBasemap
+  activeBasemap.value = targetBasemap
+  pendingBasemap.value = null
+  lastSuccessfulBasemap.value = targetBasemap
+  activeBasemapRequestId = requestId
+
+  if (mapBaseLayer) {
+    mapBaseLayer.setVisible(false)
+  }
+
+  if (options.persist !== false) {
+    saveBasemapKey(targetBasemap)
+  }
+
+  maplibreErrorMessage.value = ''
+  maplibreSwitchDebug('clear basemap error on success', {
+    reason,
+    ...maplibreSwitchSnapshot(requestId, targetBasemap),
+  })
+  maplibreSwitchDebug('vector basemap ready', {
+    reason,
+    snapshot,
+    ...maplibreSwitchSnapshot(requestId, targetBasemap),
+  })
+  logMaplibreSnapshot('init success')
+  syncMaplibreToOpenLayers(`basemap-ready:${reason}`)
+  return true
+}
+
+function shouldFallbackVectorBasemap(requestId, targetBasemap, reason, detail = {}, signals = {}) {
+  if (isStaleBasemapRequest(requestId, targetBasemap, reason)) {
+    return false
+  }
+
+  const evidence = vectorBasemapEvidence({ ...signals, targetBasemap })
+  const message = `${detail?.name || ''} ${detail?.message || ''} ${detail?.reason || ''} ${reason || ''}`.toLowerCase()
+
+  if (vectorMapDestroying
+    || message.includes('abort')
+    || message.includes('aborted')
+    || message.includes('canceled')
+    || message.includes('cancelled')) {
+    maplibreSwitchWarn('fallback blocked by non-fatal maplibre lifecycle error', {
+      reason,
+      detail,
+      evidence,
+      ...maplibreSwitchSnapshot(requestId, targetBasemap),
+    })
+    return false
+  }
+
+  if (activeBasemap.value === targetBasemap
+    || lastSuccessfulBasemap.value === targetBasemap
+    || vectorBasemapReady.value
+    || evidence.ready) {
+    maplibreSwitchWarn('fallback blocked by ready state', {
+      reason,
+      detail,
+      evidence,
+      ...maplibreSwitchSnapshot(requestId, targetBasemap),
+    })
+    if (evidence.ready && isVectorBasemapKey(targetBasemap)) {
+      markVectorBasemapReady(requestId, targetBasemap, `fallback-blocked:${reason}`)
+    }
+    return false
+  }
+
+  const hardFailureReason = /fetch|parse|constructor|container size|canvas size|init failed|fatal|timeout|unavailable/i.test(reason || '')
+  const hasAnySuccessSignal = Boolean(signals.sawLoad
+    || signals.sawStyleData
+    || signals.sawSourceData
+    || signals.sawTileData
+    || signals.sawLoadedTile
+    || signals.tileProbeOk)
+  const noCanvas = !evidence.snapshot.canvasWidth || !evidence.snapshot.canvasHeight
+  const noStyle = !evidence.snapshot.sourceCount || !evidence.snapshot.layerCount
+  const allowed = Boolean(noCanvas || noStyle || (hardFailureReason && !hasAnySuccessSignal))
+
+  maplibreSwitchDebug(allowed ? 'fallback allowed' : 'fallback blocked by weak failure evidence', {
+    reason,
+    detail,
+    hardFailureReason,
+    hasAnySuccessSignal,
+    noCanvas,
+    noStyle,
+    evidence,
+    ...maplibreSwitchSnapshot(requestId, targetBasemap),
+  })
+
+  return allowed
 }
 
 function logMaplibreSnapshot(label) {
@@ -3343,7 +3580,7 @@ async function probeMaplibreTile(styleJson) {
     maplibreDebug('tile probe skipped', {
       reason: 'no direct {z}/{x}/{y} tile template found',
     })
-    return
+    return false
   }
 
   maplibreDebug('tile probe start', { tileUrl })
@@ -3357,11 +3594,13 @@ async function probeMaplibreTile(styleJson) {
       contentType: response.headers.get('content-type'),
       corsVisible: response.type,
     })
+    return response.ok
   } catch (error) {
     maplibreDebugError('tile probe failed', {
       tileUrl,
       error,
     })
+    return false
   }
 }
 
@@ -3536,10 +3775,7 @@ function unbindMaplibreSyncEvents() {
     maplibreSyncEventKeys = []
   }
 
-  if (maplibreLoadTimeout) {
-    clearTimeout(maplibreLoadTimeout)
-    maplibreLoadTimeout = null
-  }
+  clearMaplibreLoadTimeout('unbind maplibre sync events')
 
   if (maplibreSyncFrame) {
     cancelAnimationFrame(maplibreSyncFrame)
@@ -3547,13 +3783,46 @@ function unbindMaplibreSyncEvents() {
   }
 }
 
+function clearMaplibreEventHandlers(reason = 'clear handlers') {
+  if (!maplibreEventHandlers.length) {
+    return
+  }
+
+  maplibreSwitchDebug('clear maplibre event handlers', {
+    reason,
+    count: maplibreEventHandlers.length,
+    ...maplibreSwitchSnapshot(),
+  })
+
+  for (const binding of maplibreEventHandlers) {
+    try {
+      binding.instance?.off?.(binding.type, binding.handler)
+    } catch (error) {
+      maplibreDebugWarn('remove maplibre event handler failed', {
+        reason,
+        type: binding.type,
+        error,
+      })
+    }
+  }
+
+  maplibreEventHandlers = []
+}
+
+function bindMaplibreEvent(instance, type, handler) {
+  instance.on(type, handler)
+  maplibreEventHandlers.push({ instance, type, handler })
+}
+
 function destroyMaplibreBasemap() {
   maplibreLoadSerial += 1
   unbindMaplibreSyncEvents()
+  clearMaplibreEventHandlers('destroy vector basemap')
   maplibreDebug('destroy vector basemap')
   vectorMapDestroying = true
   vectorMapInitializing.value = false
   vectorMapLoaded.value = false
+  vectorBasemapReady.value = false
   currentVectorBasemapKey.value = null
 
   if (maplibreInstance) {
@@ -3574,28 +3843,49 @@ function destroyMaplibreBasemap() {
   }, 250)
 }
 
-function fallbackToStandardBasemap(reason, error = null) {
+function fallbackToStandardBasemap(reason, error = null, requestId = currentBasemapRequestId, targetBasemap = pendingBasemap.value) {
+  if (isStaleBasemapRequest(requestId, targetBasemap, reason)) {
+    return
+  }
+
   if (vectorMapFallbackTriggered.value) {
     maplibreDebugWarn('fallback skipped because it has already been triggered', {
       reason,
       error,
       snapshot: maplibreContainerSnapshot(),
+      switchState: maplibreSwitchSnapshot(requestId, targetBasemap),
     })
     return
   }
 
+  if (!shouldFallbackVectorBasemap(requestId, targetBasemap, reason, error)) {
+    return
+  }
+
+  clearMaplibreLoadTimeout('fallback', requestId)
   vectorMapFallbackTriggered.value = true
   vectorMapInitializing.value = false
   vectorMapLoaded.value = false
   vectorMapFailed.value = true
+  vectorBasemapReady.value = false
+  pendingBasemap.value = null
   maplibreDebugError('fallback to standard map', {
     reason,
     error,
     snapshot: maplibreContainerSnapshot(),
+    switchState: maplibreSwitchSnapshot(requestId, targetBasemap),
+  })
+  maplibreSwitchWarn('fallback to last successful basemap', {
+    reason,
+    fallbackBasemap: 'standard',
+    previousSuccessfulBasemap: lastSuccessfulBasemap.value,
+    ...maplibreSwitchSnapshot(requestId, targetBasemap),
   })
 
   maplibreErrorMessage.value = '矢量底图加载失败，已自动回退标准地图。请查看浏览器控制台 [MapLibreDebug] 日志。'
   activeBasemap.value = 'standard'
+  lastSuccessfulBasemap.value = 'standard'
+  activeBasemapRequestId = requestId
   saveBasemapKey('standard')
   destroyMaplibreBasemap()
 
@@ -3626,6 +3916,9 @@ function maplibreErrorDetail(event) {
     vectorMapFallbackTriggered: vectorMapFallbackTriggered.value,
     vectorMapDestroying,
     activeBasemap: activeBasemap.value,
+    pendingBasemap: pendingBasemap.value,
+    currentBasemapRequestId,
+    activeBasemapRequestId,
   }
 }
 
@@ -3800,9 +4093,9 @@ function disableMaplibreInteractions(maplibreMap) {
   }
 }
 
-async function activateMaplibreBasemap(key, options = {}) {
+async function activateMaplibreBasemap(key, options = {}, requestId = beginBasemapRequest(key, options)) {
   if (!mapInstance || !maplibreTarget.value) {
-    fallbackToStandardBasemap('MapLibre container or OpenLayers map is unavailable.')
+    fallbackToStandardBasemap('MapLibre container or OpenLayers map is unavailable.', null, requestId, key)
     return
   }
 
@@ -3813,7 +4106,10 @@ async function activateMaplibreBasemap(key, options = {}) {
   const view = currentMaplibreView()
   let sawStyleData = false
   let sawLoad = false
+  let sawSourceData = false
   let sawTileData = false
+  let sawLoadedTile = false
+  let tileProbeOk = false
   let sourceDataLogCount = 0
   let rawStyleJson = null
   let mapStyle = styleUrl
@@ -3824,10 +4120,12 @@ async function activateMaplibreBasemap(key, options = {}) {
   vectorMapLoaded.value = false
   vectorMapFailed.value = false
   vectorMapFallbackTriggered.value = false
+  vectorBasemapReady.value = false
   currentVectorBasemapKey.value = key
   maplibreSyncDebugCount = 0
   maplibreErrorMessage.value = ''
   maplibreDebug('init start', {
+    requestId,
     key,
     name: item?.name,
     styleUrl,
@@ -3839,14 +4137,14 @@ async function activateMaplibreBasemap(key, options = {}) {
   })
 
   if (!containerRect.width || !containerRect.height) {
-    fallbackToStandardBasemap('MapLibre container size is 0.')
+    fallbackToStandardBasemap('MapLibre container size is 0.', null, requestId, key)
     return
   }
 
   try {
     const maplibregl = await loadMaplibre()
 
-    if (serial !== maplibreLoadSerial || currentVectorBasemapKey.value !== key) {
+    if (serial !== maplibreLoadSerial || isStaleBasemapRequest(requestId, key, 'maplibre script loaded')) {
       return
     }
 
@@ -3862,31 +4160,20 @@ async function activateMaplibreBasemap(key, options = {}) {
       usingTerritoryMinimalStyle = true
       mapStyle = prepareMaplibreStyleForBasemap(key, rawStyleJson, styleUrl, { minimalTerritory: true })
     }
-    probeMaplibreTile(mapStyle)
+    tileProbeOk = await probeMaplibreTile(mapStyle)
 
-    if (serial !== maplibreLoadSerial || currentVectorBasemapKey.value !== key) {
+    if (serial !== maplibreLoadSerial || isStaleBasemapRequest(requestId, key, 'style prepared')) {
       return
     }
 
-    if (maplibreInstance) {
-      unbindMaplibreSyncEvents()
-      vectorMapDestroying = true
-      try {
-        maplibreInstance.remove()
-      } catch (error) {
-        maplibreDebugError('remove previous vector basemap failed', error)
-      }
-      vectorMapDestroying = false
-      maplibreInstance = null
-      maplibreTarget.value.innerHTML = ''
-    }
+    clearMaplibreEventHandlers('new basemap request')
 
     const switchToMinimalTerritoryStyle = (reason, detail = {}) => {
       if (key !== 'vector-territory'
         || usingTerritoryMinimalStyle
         || !maplibreInstance
         || serial !== maplibreLoadSerial
-        || currentVectorBasemapKey.value !== key) {
+        || isStaleBasemapRequest(requestId, key, reason)) {
         return false
       }
 
@@ -3894,7 +4181,10 @@ async function activateMaplibreBasemap(key, options = {}) {
         usingTerritoryMinimalStyle = true
         sawStyleData = false
         sawLoad = false
+        sawSourceData = false
         sawTileData = false
+        sawLoadedTile = false
+        tileProbeOk = false
         sourceDataLogCount = 0
         mapStyle = prepareMaplibreStyleForBasemap(key, rawStyleJson, styleUrl, { minimalTerritory: true })
         territoryDebugWarn('normalized territory style failed, trying minimal territory style', {
@@ -3902,7 +4192,11 @@ async function activateMaplibreBasemap(key, options = {}) {
           detail,
           summary: maplibreStyleSummary(mapStyle),
         })
-        probeMaplibreTile(mapStyle)
+        probeMaplibreTile(mapStyle).then((ok) => {
+          if (!isStaleBasemapRequest(requestId, key, 'minimal tile probe')) {
+            tileProbeOk = tileProbeOk || ok
+          }
+        })
         maplibreInstance.setStyle(mapStyle)
         startMaplibreLoadTimeout('MapLibre minimal territory style load timeout after 8 seconds.')
         scheduleMaplibreSync('territory-minimal-style')
@@ -3918,30 +4212,44 @@ async function activateMaplibreBasemap(key, options = {}) {
     }
 
     const startMaplibreLoadTimeout = (reason) => {
-      if (maplibreLoadTimeout) {
-        clearTimeout(maplibreLoadTimeout)
-        maplibreLoadTimeout = null
-      }
+      clearMaplibreLoadTimeout('start new vector load timeout', requestId)
 
       maplibreLoadTimeout = window.setTimeout(() => {
-        if (serial !== maplibreLoadSerial || currentVectorBasemapKey.value !== key) {
+        if (serial !== maplibreLoadSerial || isStaleBasemapRequest(requestId, key, 'load timeout')) {
           return
         }
 
         const timeoutPayload = {
           sawStyleData,
           sawLoad,
+          sawSourceData,
           sawTileData,
+          sawLoadedTile,
+          tileProbeOk,
           usingTerritoryMinimalStyle,
           snapshot: maplibreContainerSnapshot(),
+        }
+
+        const evidence = vectorBasemapEvidence({ ...timeoutPayload, targetBasemap: key })
+        if (evidence.ready) {
+          markVectorBasemapReady(requestId, key, `timeout ignored because basemap is already visible: ${reason}`)
+          maplibreSwitchDebug('timeout ignored because basemap is already visible', {
+            reason,
+            evidence,
+            ...maplibreSwitchSnapshot(requestId, key),
+          })
+          return
         }
 
         if (switchToMinimalTerritoryStyle(reason, timeoutPayload)) {
           return
         }
 
-        fallbackToStandardBasemap(reason, timeoutPayload)
+        if (shouldFallbackVectorBasemap(requestId, key, reason, timeoutPayload, timeoutPayload)) {
+          fallbackToStandardBasemap(reason, timeoutPayload, requestId, key)
+        }
       }, MAPLIBRE_LOAD_TIMEOUT_MS)
+      maplibreLoadTimeoutRequestId = requestId
     }
 
     const maplibreStyleKind = () => (typeof mapStyle === 'string'
@@ -3950,13 +4258,151 @@ async function activateMaplibreBasemap(key, options = {}) {
         ? 'minimal-territory-object'
         : 'object')
 
+    const currentReadySignals = () => ({
+      sawStyleData,
+      sawLoad,
+      sawSourceData,
+      sawTileData,
+      sawLoadedTile,
+      tileProbeOk,
+      targetBasemap: key,
+    })
+
+    const maybeMarkReadyFromSignals = (reason) => {
+      if (vectorBasemapReady.value && activeBasemap.value === key && pendingBasemap.value !== key) {
+        return false
+      }
+
+      const evidence = vectorBasemapEvidence(currentReadySignals())
+      if (!evidence.ready) {
+        return false
+      }
+
+      return markVectorBasemapReady(requestId, key, reason, options)
+    }
+
+    let styleLoadCompleted = false
+
     const createAndBindMaplibreMap = (styleInput) => {
+      const completeStyleLoad = (eventName) => {
+        if (isStaleBasemapRequest(requestId, key, eventName)) {
+          return
+        }
+
+        if (styleLoadCompleted) {
+          return
+        }
+
+        styleLoadCompleted = true
+        sawLoad = true
+
+        const snapshot = maplibreContainerSnapshot()
+        maplibreDebug(`${eventName} event`, {
+          ...snapshot,
+          requestId,
+          key,
+        })
+
+        if (!snapshot.canvasWidth || !snapshot.canvasHeight) {
+          if (shouldFallbackVectorBasemap(requestId, key, 'MapLibre canvas size is 0 after load.', snapshot, {
+            sawStyleData,
+            sawLoad,
+            sawSourceData,
+            sawTileData,
+            sawLoadedTile,
+            tileProbeOk,
+          })) {
+            fallbackToStandardBasemap('MapLibre canvas size is 0 after load.', snapshot, requestId, key)
+          }
+          return
+        }
+
+        if (usingTerritoryMinimalStyle) {
+          territoryDebug('fallback minimal territory style success')
+        }
+
+        const ready = markVectorBasemapReady(requestId, key, eventName, options)
+        maplibreSwitchDebug('style load success', {
+          eventName,
+          ready,
+          ...maplibreSwitchSnapshot(requestId, key),
+        })
+      }
+
+      const bindRequestHandlers = (instance) => {
+        bindMaplibreEvent(instance, 'styledata', () => {
+          if (isStaleBasemapRequest(requestId, key, 'styledata')) {
+            return
+          }
+          sawStyleData = true
+          logMaplibreSnapshot('styledata event')
+          maybeMarkReadyFromSignals('styledata')
+        })
+        bindMaplibreEvent(instance, 'sourcedata', (event) => {
+          if (isStaleBasemapRequest(requestId, key, 'sourcedata')) {
+            return
+          }
+          sawSourceData = true
+          if (event?.sourceDataType === 'content' || event?.isSourceLoaded) {
+            sawTileData = true
+          }
+          if (event?.isSourceLoaded || event?.tile || event?.tile?.state === 'loaded') {
+            sawLoadedTile = true
+          }
+
+          if (sourceDataLogCount < 16) {
+            sourceDataLogCount += 1
+            maplibreDebug('sourcedata event', {
+              sourceId: event?.sourceId,
+              sourceDataType: event?.sourceDataType,
+              isSourceLoaded: event?.isSourceLoaded,
+              hasTile: Boolean(event?.tile),
+              tileState: event?.tile?.state,
+              coord: event?.coord,
+            })
+          }
+          maybeMarkReadyFromSignals('sourcedata')
+        })
+        bindMaplibreEvent(instance, 'load', () => completeStyleLoad('load'))
+        bindMaplibreEvent(instance, 'style.load', () => completeStyleLoad('style.load'))
+        bindMaplibreEvent(instance, 'error', (event) => {
+          if (isStaleBasemapRequest(requestId, key, 'error')) {
+            return
+          }
+          const result = handleMaplibreError(event)
+          if (result?.fatal) {
+            const signals = currentReadySignals()
+            if (!shouldFallbackVectorBasemap(requestId, key, 'MapLibre fatal error event', result.detail, signals)) {
+              return
+            }
+            if (switchToMinimalTerritoryStyle('MapLibre territory fatal error event', result.detail)) {
+              return
+            }
+            fallbackToStandardBasemap('MapLibre fatal error event', result.detail?.error || result.detail, requestId, key)
+            runMaplibreMinimalDiagnostic(maplibregl, 'MapLibre fatal error event')
+          }
+        })
+      }
+
       maplibreDebug('map constructor start', {
         key,
+        requestId,
         styleUrl,
         styleKind: maplibreStyleKind(),
         styleSummary: typeof styleInput === 'string' ? null : maplibreStyleSummary(styleInput),
       })
+
+      if (maplibreInstance) {
+        bindRequestHandlers(maplibreInstance)
+        disableMaplibreInteractions(maplibreInstance)
+        maplibreSwitchDebug('reuse maplibre instance with setStyle', {
+          ...maplibreSwitchSnapshot(requestId, key),
+          styleKind: maplibreStyleKind(),
+        })
+        maplibreInstance.setStyle(styleInput)
+        return
+      }
+
       const instance = new maplibregl.Map({
         container: maplibreTarget.value,
         style: styleInput,
@@ -3972,75 +4418,7 @@ async function activateMaplibreBasemap(key, options = {}) {
       })
       maplibreInstance = instance
       disableMaplibreInteractions(instance)
-
-      instance.on('styledata', () => {
-        sawStyleData = true
-        logMaplibreSnapshot('styledata event')
-      })
-      instance.on('sourcedata', (event) => {
-        if (event?.sourceDataType === 'content' || event?.isSourceLoaded) {
-          sawTileData = true
-        }
-
-        if (sourceDataLogCount < 16) {
-          sourceDataLogCount += 1
-          maplibreDebug('sourcedata event', {
-            sourceId: event?.sourceId,
-            sourceDataType: event?.sourceDataType,
-            isSourceLoaded: event?.isSourceLoaded,
-            hasTile: Boolean(event?.tile),
-            tileState: event?.tile?.state,
-            coord: event?.coord,
-          })
-        }
-      })
-      instance.on('load', () => {
-        sawLoad = true
-        if (maplibreLoadTimeout) {
-          clearTimeout(maplibreLoadTimeout)
-          maplibreLoadTimeout = null
-        }
-
-        const snapshot = maplibreContainerSnapshot()
-        maplibreDebug('load event', snapshot)
-
-        if (!snapshot.canvasWidth || !snapshot.canvasHeight) {
-          fallbackToStandardBasemap('MapLibre canvas size is 0 after load.', snapshot)
-          return
-        }
-
-        vectorMapInitializing.value = false
-        vectorMapLoaded.value = true
-        vectorMapFailed.value = false
-        vectorMapFallbackTriggered.value = false
-        currentVectorBasemapKey.value = key
-        activeBasemap.value = key
-        if (mapBaseLayer) {
-          mapBaseLayer.setVisible(false)
-        }
-
-        if (options.persist !== false) {
-          saveBasemapKey(key)
-        }
-
-        if (usingTerritoryMinimalStyle) {
-          territoryDebug('fallback minimal territory style success')
-        }
-
-        maplibreErrorMessage.value = ''
-        logMaplibreSnapshot('init success')
-        syncMaplibreToOpenLayers('basemap-loaded')
-      })
-      instance.on('error', (event) => {
-        const result = handleMaplibreError(event)
-        if (result?.fatal) {
-          if (switchToMinimalTerritoryStyle('MapLibre territory fatal error event', result.detail)) {
-            return
-          }
-          fallbackToStandardBasemap('MapLibre fatal error event', result.detail?.error || result.detail)
-          runMaplibreMinimalDiagnostic(maplibregl, 'MapLibre fatal error event')
-        }
-      })
+      bindRequestHandlers(instance)
     }
 
     startMaplibreLoadTimeout('MapLibre load timeout after 8 seconds.')
@@ -4053,10 +4431,17 @@ async function activateMaplibreBasemap(key, options = {}) {
         usingTerritoryMinimalStyle = true
         sawStyleData = false
         sawLoad = false
+        sawSourceData = false
         sawTileData = false
+        sawLoadedTile = false
+        tileProbeOk = false
         sourceDataLogCount = 0
         mapStyle = prepareMaplibreStyleForBasemap(key, rawStyleJson, styleUrl, { minimalTerritory: true })
-        probeMaplibreTile(mapStyle)
+        probeMaplibreTile(mapStyle).then((ok) => {
+          if (!isStaleBasemapRequest(requestId, key, 'constructor minimal tile probe')) {
+            tileProbeOk = tileProbeOk || ok
+          }
+        })
         startMaplibreLoadTimeout('MapLibre minimal territory style load timeout after 8 seconds.')
         createAndBindMaplibreMap(mapStyle)
       } else {
@@ -4079,29 +4464,51 @@ async function activateMaplibreBasemap(key, options = {}) {
       snapshot: maplibreContainerSnapshot(),
     })
 
-    if (serial === maplibreLoadSerial && currentVectorBasemapKey.value === key) {
-      fallbackToStandardBasemap('MapLibre init failed.', error)
+    if (serial === maplibreLoadSerial && !isStaleBasemapRequest(requestId, key, 'init failed')) {
+      fallbackToStandardBasemap('MapLibre init failed.', error, requestId, key)
     }
   }
 }
 
 function setBasemap(key, options = {}) {
   const item = basemapOptions.find((option) => option.key === key) || basemapOptions[0]
+  if (pendingBasemap.value === item.key) {
+    maplibreSwitchDebug('skip same basemap click', {
+      reason: 'request already pending',
+      ...maplibreSwitchSnapshot(currentBasemapRequestId, item.key),
+    })
+    return
+  }
+
+  if (!pendingBasemap.value && activeBasemap.value === item.key) {
+    maplibreSwitchDebug('skip same basemap click', {
+      reason: 'already active',
+      ...maplibreSwitchSnapshot(currentBasemapRequestId, item.key),
+    })
+    return
+  }
+
+  const requestId = beginBasemapRequest(item.key, options)
   maplibreDebug('select basemap', {
+    requestId,
     requestedKey: key,
     selectedKey: item.key,
     isVector: isVectorBasemapKey(item.key),
     persist: options.persist !== false,
   })
   if (isVectorBasemapKey(item.key)) {
-    activateMaplibreBasemap(item.key, options)
+    activateMaplibreBasemap(item.key, options, requestId)
   } else {
     activeBasemap.value = item.key
+    lastSuccessfulBasemap.value = item.key
+    activeBasemapRequestId = requestId
+    pendingBasemap.value = null
     maplibreErrorMessage.value = ''
     vectorMapInitializing.value = false
     vectorMapLoaded.value = false
     vectorMapFailed.value = false
     vectorMapFallbackTriggered.value = false
+    vectorBasemapReady.value = false
     destroyMaplibreBasemap()
     if (mapBaseLayer) {
       mapBaseLayer.setVisible(true)
@@ -4154,7 +4561,7 @@ function initMap() {
   ensureManualGpsLayer()
   setupMapClickHandler()
   updateMapMarkers(false)
-  setBasemap(activeBasemap.value, { persist: false })
+  setBasemap(initialBasemapKey, { persist: false })
   refreshMapSize()
 }
 
