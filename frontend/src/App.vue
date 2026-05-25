@@ -24,7 +24,7 @@ const REMARK_DIALOG_STORAGE_KEY = 'photo-map-remark-dialog-position'
 const ASSET_OPERATION_RECORDS_STORAGE_KEY = 'photo-map-asset-operation-records'
 const ASSET_OPERATION_RECORD_LIMIT = 200
 const PRINT_MAP_SCALE_STORAGE_KEY = 'photoMap.printMapScale'
-const PRINT_MAP_SCALE_DEFAULT = 3
+const PRINT_MAP_SCALE_DEFAULT = 4
 const PRINT_MAP_MAX_CANVAS_PIXELS = 80_000_000
 const REMARK_DIALOG_MARGIN = 8
 const REMARK_DIALOG_MIN_TOP = 88
@@ -203,17 +203,17 @@ function isVectorBasemapKey(value) {
 
 const printMapScaleOptions = [
   { value: 2, name: '2x 普通' },
-  { value: 3, name: '3x 高清，推荐' },
-  { value: 4, name: '4x 超清' },
-  { value: 6, name: '6x 极清' },
+  { value: 4, name: '4x 高清，推荐' },
   { value: 8, name: '8x 实验' },
-  { value: 10, name: '10x 极限' },
 ]
 const printMapScaleValues = printMapScaleOptions.map((option) => option.value)
 
 function normalizePrintMapScale(value) {
   const numeric = Number(value)
-  return printMapScaleValues.includes(numeric) ? numeric : PRINT_MAP_SCALE_DEFAULT
+  if (numeric === 2) return 2
+  if (numeric === 3 || numeric === 4) return 4
+  if (numeric === 6 || numeric === 8 || numeric === 10) return 8
+  return PRINT_MAP_SCALE_DEFAULT
 }
 
 function loadStoredPrintMapScale() {
@@ -2339,7 +2339,8 @@ function mapPrintScaleCandidates(requestedScale, width, height) {
       requestedScale: requested,
       skippedScale: scale,
       printMapCssSize: [width, height],
-      offscreenMapPixelSize: [Math.round(width * scale), Math.round(height * scale)],
+      offscreenCssSize: [width, height],
+      canvasPixelSize: [Math.round(width * scale), Math.round(height * scale)],
       pixels,
       maxPrintCanvasPixels: PRINT_MAP_MAX_CANVAS_PIXELS,
     })
@@ -2487,13 +2488,14 @@ async function captureOffscreenVectorBasemapAtScale(scale, width, height) {
   }
 
   const view = currentMaplibreView()
-  const renderWidth = Math.round(width * scale)
-  const renderHeight = Math.round(height * scale)
-  const renderZoom = view.zoom + Math.log2(scale)
+  const cssWidth = Math.round(width)
+  const cssHeight = Math.round(height)
+  const expectedPixelWidth = Math.round(width * scale)
+  const expectedPixelHeight = Math.round(height * scale)
   const offscreenContainer = document.createElement('div')
   offscreenContainer.className = 'print-maplibre-offscreen'
-  offscreenContainer.style.width = `${renderWidth}px`
-  offscreenContainer.style.height = `${renderHeight}px`
+  offscreenContainer.style.width = `${cssWidth}px`
+  offscreenContainer.style.height = `${cssHeight}px`
   document.body.appendChild(offscreenContainer)
 
   let offscreenMap = null
@@ -2501,19 +2503,25 @@ async function captureOffscreenVectorBasemapAtScale(scale, width, height) {
     mapPrintDpiDebug('start high dpi print capture', {
       selectedScale: normalizePrintMapScale(printMapOptions.value.renderScale),
       actualScale: scale,
-      printMapCssSize: [width, height],
-      offscreenMapPixelSize: [renderWidth, renderHeight],
+      printCssWidth: width,
+      printCssHeight: height,
+      offscreenCssWidth: cssWidth,
+      offscreenCssHeight: cssHeight,
+      canvasPixelWidth: expectedPixelWidth,
+      canvasPixelHeight: expectedPixelHeight,
       activeBasemap: activeBasemap.value,
       center: view.center,
       zoom: view.zoom,
-      renderZoom,
+      bounds: mapInstance?.getView?.()?.calculateExtent?.(mapInstance.getSize?.()),
+      pixelRatioMode: true,
+      styleScaleMode: false,
     })
 
     offscreenMap = new maplibregl.Map({
       container: offscreenContainer,
       style,
       center: view.center,
-      zoom: renderZoom,
+      zoom: view.zoom,
       minZoom: 0,
       maxZoom: 24,
       interactive: false,
@@ -2522,13 +2530,14 @@ async function captureOffscreenVectorBasemapAtScale(scale, width, height) {
       pitch: 0,
       renderWorldCopies: false,
       preserveDrawingBuffer: true,
+      pixelRatio: scale,
     })
     disableMaplibreInteractions(offscreenMap)
     await waitForOffscreenMaplibreReady(offscreenMap)
     offscreenMap.resize?.()
     offscreenMap.jumpTo?.({
       center: view.center,
-      zoom: renderZoom,
+      zoom: view.zoom,
       bearing: 0,
       pitch: 0,
     })
@@ -2546,13 +2555,19 @@ async function captureOffscreenVectorBasemapAtScale(scale, width, height) {
     mapPrintDpiDebug('capture success', {
       selectedScale: normalizePrintMapScale(printMapOptions.value.renderScale),
       actualScale: scale,
-      printMapCssSize: [width, height],
-      offscreenMapPixelSize: [renderWidth, renderHeight],
+      printCssWidth: width,
+      printCssHeight: height,
+      offscreenCssWidth: cssWidth,
+      offscreenCssHeight: cssHeight,
+      canvasPixelWidth: canvasWidth,
+      canvasPixelHeight: canvasHeight,
       canvasSize: [canvasWidth, canvasHeight],
       activeBasemap: activeBasemap.value,
       center: view.center,
       zoom: view.zoom,
-      renderZoom,
+      bounds: mapInstance?.getView?.()?.calculateExtent?.(mapInstance.getSize?.()),
+      pixelRatioMode: true,
+      styleScaleMode: false,
     })
     return dataUrl
   } finally {
@@ -8598,7 +8613,7 @@ onBeforeUnmount(() => {
                     <label><input v-model="printMapOptions.showPointNumber" type="checkbox"> 显示点位编号</label>
                   </div>
                   <p class="print-option-summary">当前地图参数：{{ printMapOptionText }}</p>
-                  <p class="print-option-hint">倍率越高，地图文字越清晰，但生成更慢，8x/10x 可能导致浏览器卡顿或失败。</p>
+                  <p class="print-option-hint">倍率越高，地图截图像素密度越高，但生成更慢。倍率不会改变地图范围和文字纸面大小。8x 为实验模式，可能较慢。</p>
                 </div>
 
                 <div class="print-options-box compact">
@@ -8644,7 +8659,7 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="empty-box">
-                QGIS 使用建议：正式留档时优先使用“一键导出 QGIS 资料包 ZIP”；当前地图打印支持矢量底图高清截图输出；倍率越高越清晰，但生成时间和浏览器占用越高。正式制图级 PDF 后续版本继续增强。
+                QGIS 使用建议：正式留档时优先使用“一键导出 QGIS 资料包 ZIP”；当前地图打印支持矢量底图高清截图输出。倍率越高，像素密度越高，但生成时间和浏览器占用越高。标准地图为栅格底图，清晰度提升有限；正式打印建议使用工程彩色图或工程浅色图。
               </div>
             </div>
           </template>
@@ -8870,7 +8885,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="preview-info">
-          <p><strong>说明：</strong>当前地图打印支持矢量底图高清截图输出；倍率越高越清晰，但生成时间和浏览器占用越高。正式制图级 PDF 后续版本继续增强。</p>
+          <p><strong>说明：</strong>当前地图打印支持矢量底图高清截图输出。倍率越高，像素密度越高，但生成时间和浏览器占用越高。标准地图为栅格底图，清晰度提升有限；正式打印建议使用工程彩色图或工程浅色图。</p>
           <p><strong>当前参数：</strong>{{ printMapPreview.optionsText }}</p>
         </div>
 
