@@ -209,7 +209,12 @@ const MARKER_LABEL_STORAGE_KEYS = {
   background: 'photoMap.markerLabel.background',
 }
 
-// 点位标签先作用于主地图交互层；打印预览标签导出后续版本再增强。
+const MARKER_CLUSTER_STORAGE_KEYS = {
+  enabled: 'photoMap.markerCluster.enabled',
+  radiusMeters: 'photoMap.markerCluster.radiusMeters',
+}
+
+// 点位标签用于主地图交互层，打印预览通过当前地图截图同步呈现。
 const markerLabelModeOptions = [
   { value: 'none', label: '不显示' },
   { value: 'point', label: '点位编号' },
@@ -233,6 +238,19 @@ const markerLabelSizeOptions = [
   { value: 'large', label: '大' },
 ]
 
+const markerClusterRadiusOptions = [
+  { value: 5, label: '5 米' },
+  { value: 10, label: '10 米' },
+  { value: 20, label: '20 米' },
+  { value: 50, label: '50 米' },
+  { value: 100, label: '100 米' },
+  { value: 200, label: '200 米' },
+  { value: 500, label: '500 米' },
+  { value: 1000, label: '1000 米' },
+  { value: 2000, label: '2000 米' },
+  { value: 5000, label: '5000 米' },
+]
+
 function storedOptionValue(key, options, fallback) {
   try {
     const value = window.localStorage.getItem(key)
@@ -253,6 +271,15 @@ function storedBooleanValue(key, fallback) {
   }
 }
 
+function storedNumberOptionValue(key, options, fallback) {
+  try {
+    const value = Number(window.localStorage.getItem(key))
+    return options.some((option) => option.value === value) ? value : fallback
+  } catch {
+    return fallback
+  }
+}
+
 function saveMarkerLabelOptions() {
   try {
     window.localStorage.setItem(MARKER_LABEL_STORAGE_KEYS.enabled, String(markerLabelOptions.value.enabled))
@@ -265,12 +292,30 @@ function saveMarkerLabelOptions() {
   }
 }
 
+function saveMarkerClusterOptions() {
+  try {
+    window.localStorage.setItem(MARKER_CLUSTER_STORAGE_KEYS.enabled, String(markerClusterOptions.value.enabled))
+    window.localStorage.setItem(MARKER_CLUSTER_STORAGE_KEYS.radiusMeters, String(markerClusterOptions.value.radiusMeters))
+  } catch {
+    // 聚合设置是轻量偏好设置，localStorage 不可用时不影响地图主功能。
+  }
+}
+
 const markerLabelOptions = ref({
   enabled: storedBooleanValue(MARKER_LABEL_STORAGE_KEYS.enabled, false),
   mode: storedOptionValue(MARKER_LABEL_STORAGE_KEYS.mode, markerLabelModeOptions, 'project_point'),
   position: storedOptionValue(MARKER_LABEL_STORAGE_KEYS.position, markerLabelPositionOptions, 'right'),
   size: storedOptionValue(MARKER_LABEL_STORAGE_KEYS.size, markerLabelSizeOptions, 'medium'),
   background: storedBooleanValue(MARKER_LABEL_STORAGE_KEYS.background, true),
+})
+
+const markerClusterOptions = ref({
+  enabled: storedBooleanValue(MARKER_CLUSTER_STORAGE_KEYS.enabled, true),
+  radiusMeters: storedNumberOptionValue(MARKER_CLUSTER_STORAGE_KEYS.radiusMeters, markerClusterRadiusOptions, 20),
+})
+
+const markerClusterStatusText = computed(() => {
+  return markerClusterOptions.value.enabled ? `开启 / ${markerClusterOptions.value.radiusMeters}米` : '关闭'
 })
 
 const printMapScaleOptions = [
@@ -480,7 +525,7 @@ const printMapElementText = computed(() => {
 })
 
 const printMapOptionText = computed(() => {
-  return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapQualityText.value} / ${printMapScaleText.value} / ${printMapRangeText.value} / 显示：${printMapElementText.value}`
+  return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapQualityText.value} / ${printMapScaleText.value} / ${printMapRangeText.value} / 聚合：${markerClusterStatusText.value} / 显示：${printMapElementText.value}`
 })
 
 const printPhotoOptionText = computed(() => {
@@ -1036,7 +1081,7 @@ const visibleClusterStats = ref({
 })
 
 function updateVisibleClusterStats() {
-  if (!mapClusterSource) {
+  if (!mapMarkerSource) {
     visibleClusterStats.value = {
       clusters: 0,
       clusterGroups: 0,
@@ -1044,12 +1089,11 @@ function updateVisibleClusterStats() {
     return
   }
 
-  const clusterFeatures = mapClusterSource.getFeatures()
+  const clusterFeatures = mapMarkerSource.getFeatures()
   visibleClusterStats.value = {
     clusters: clusterFeatures.length,
     clusterGroups: clusterFeatures.filter((feature) => {
-      const features = feature.get('features')
-      return Array.isArray(features) && features.length > 1
+      return clusteredFeatureAssets(feature).length > 1
     }).length,
   }
 }
@@ -1308,14 +1352,41 @@ function markerPointNumberForFeature(feature, fallback = 1) {
   return paddedMarkerNumber(mapLabel || fallback)
 }
 
+function markerLabelItemsFromFeature(feature) {
+  const items = feature?.get('marker_label_items')
+  if (!Array.isArray(items) || items.length === 0) {
+    return null
+  }
+
+  return items
+    .map((item, index) => {
+      const asset = item?.asset
+      if (!asset) {
+        return null
+      }
+
+      return {
+        asset,
+        sourceFeature: feature,
+        pointNumber: item.pointNumber || markerPointNumberForFeature(feature, index + 1),
+        projectSequenceNumber: item.projectSequenceNumber || paddedMarkerNumber(feature?.get('project_sequence_label') || index + 1),
+        projectName: item.projectName || markerProjectName(asset),
+        shotTimestamp: item.shotTimestamp ?? assetShotTimestamp(asset),
+        uploadTimestamp: item.uploadTimestamp ?? assetUploadTimestamp(asset),
+      }
+    })
+    .filter(Boolean)
+}
+
 function markerLabelForSingleAsset(asset, sourceFeature, fallbackIndex = 1) {
   if (!asset) {
     return ''
   }
 
-  const pointNumber = markerPointNumberForFeature(sourceFeature, fallbackIndex)
-  const projectSequenceNumber = paddedMarkerNumber(sourceFeature?.get('project_sequence_label') || fallbackIndex)
-  const projectName = markerProjectName(asset)
+  const labelItem = markerLabelItemsFromFeature(sourceFeature)?.[0]
+  const pointNumber = labelItem?.pointNumber || markerPointNumberForFeature(sourceFeature, fallbackIndex)
+  const projectSequenceNumber = labelItem?.projectSequenceNumber || paddedMarkerNumber(sourceFeature?.get('project_sequence_label') || fallbackIndex)
+  const projectName = labelItem?.projectName || markerProjectName(asset)
 
   switch (markerLabelOptions.value.mode) {
     case 'point':
@@ -1345,6 +1416,11 @@ function markerSourceFeaturesForLabel(feature, clusteredFeatures) {
 function markerLabelItemsForCluster(feature, clusteredFeatures) {
   return markerSourceFeaturesForLabel(feature, clusteredFeatures)
     .flatMap((sourceFeature, index) => {
+      const storedItems = markerLabelItemsFromFeature(sourceFeature)
+      if (storedItems) {
+        return storedItems
+      }
+
       const assets = featureAssets(sourceFeature)
       return assets.map((asset) => ({
         asset,
@@ -1539,7 +1615,7 @@ function markerLabelStyle(text, selected = false, current = false) {
 }
 
 function markerStyleForCount(count, selected = false, kind = 'cluster', current = false, externalLabel = '') {
-  const label = markerCountLabel(count)
+  const label = kind === 'single' ? '' : markerCountLabel(count)
   const key = `${kind}:${selected ? 'selected' : 'normal'}:${current ? 'current' : 'other'}:${label}:pin`
 
   if (!markerCountStyleCache.has(key)) {
@@ -1668,6 +1744,141 @@ function isValidMapAsset(item) {
   )
 }
 
+function markerClusterRadiusMeters() {
+  const radius = Number(markerClusterOptions.value.radiusMeters)
+  return markerClusterRadiusOptions.some((option) => option.value === radius) ? radius : 20
+}
+
+function mapAssetCoordinateInfo(asset) {
+  const latitude = parseCoordinate(asset?.latitude)
+  const longitude = parseCoordinate(asset?.longitude)
+
+  if (
+    latitude === null ||
+    longitude === null ||
+    latitude < -90 ||
+    latitude > 90 ||
+    longitude < -180 ||
+    longitude > 180
+  ) {
+    return null
+  }
+
+  return {
+    latitude,
+    longitude,
+    coordinate: fromLonLat([longitude, latitude]),
+  }
+}
+
+function distanceMetersBetweenCoordinates(left, right) {
+  const earthRadius = 6371008.8
+  const lat1 = (left.latitude * Math.PI) / 180
+  const lat2 = (right.latitude * Math.PI) / 180
+  const deltaLat = ((right.latitude - left.latitude) * Math.PI) / 180
+  const deltaLon = ((right.longitude - left.longitude) * Math.PI) / 180
+  const a = Math.sin(deltaLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLon / 2) ** 2
+  return earthRadius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+}
+
+function markerDisplayGroupCenter(items) {
+  const count = items.length || 1
+  const latitude = items.reduce((sum, item) => sum + item.latitude, 0) / count
+  const longitude = items.reduce((sum, item) => sum + item.longitude, 0) / count
+  return {
+    latitude,
+    longitude,
+    coordinate: fromLonLat([longitude, latitude]),
+  }
+}
+
+function buildMarkerLabelItem(asset, sourceFeature, mapLabelIndex, projectSequenceIndex) {
+  return {
+    asset,
+    sourceFeature,
+    pointNumber: paddedMarkerNumber(mapLabelIndex),
+    projectSequenceNumber: paddedMarkerNumber(projectSequenceIndex),
+    projectName: markerProjectName(asset),
+    shotTimestamp: assetShotTimestamp(asset),
+    uploadTimestamp: assetUploadTimestamp(asset),
+  }
+}
+
+function buildMapAssetMarkerItems(assetList = []) {
+  const markerItems = []
+  let mapLabelIndex = 1
+  const projectSequenceCounters = new globalThis.Map()
+
+  for (const asset of assetList) {
+    const coordinateInfo = mapAssetCoordinateInfo(asset)
+    if (!coordinateInfo) {
+      continue
+    }
+
+    const projectSequenceKey = assetProjectId(asset) || markerProjectName(asset)
+    const projectSequenceIndex = (projectSequenceCounters.get(projectSequenceKey) || 0) + 1
+    projectSequenceCounters.set(projectSequenceKey, projectSequenceIndex)
+
+    markerItems.push({
+      asset,
+      latitude: coordinateInfo.latitude,
+      longitude: coordinateInfo.longitude,
+      coordinate: coordinateInfo.coordinate,
+      mapLabelIndex,
+      projectSequenceIndex,
+    })
+    mapLabelIndex += 1
+  }
+
+  return markerItems
+}
+
+function buildDisplayMarkerGroups(assetList = []) {
+  const markerItems = buildMapAssetMarkerItems(assetList)
+
+  if (!markerClusterOptions.value.enabled) {
+    return markerItems.map((item) => ({
+      items: [item],
+      center: {
+        latitude: item.latitude,
+        longitude: item.longitude,
+        coordinate: item.coordinate,
+      },
+    }))
+  }
+
+  const radiusMeters = markerClusterRadiusMeters()
+  const groups = []
+
+  for (const item of markerItems) {
+    let targetGroup = null
+
+    for (const group of groups) {
+      if (distanceMetersBetweenCoordinates(item, group.center) <= radiusMeters) {
+        targetGroup = group
+        break
+      }
+    }
+
+    if (!targetGroup) {
+      targetGroup = {
+        items: [],
+        center: {
+          latitude: item.latitude,
+          longitude: item.longitude,
+          coordinate: item.coordinate,
+        },
+      }
+      groups.push(targetGroup)
+    }
+
+    targetGroup.items.push(item)
+    targetGroup.center = markerDisplayGroupCenter(targetGroup.items)
+  }
+
+  return groups
+}
+
 function assetCoordinateText(item) {
   if (!isValidMapAsset(item)) {
     return '-'
@@ -1791,9 +2002,11 @@ function ensureMapMarkerLayer() {
 
   if (!mapMarkerLayer) {
     mapMarkerLayer = new VectorLayer({
-      source: mapClusterSource,
+      source: mapMarkerSource,
       style: markerStyleFunction,
     })
+  } else if (mapMarkerLayer.getSource() !== mapMarkerSource) {
+    mapMarkerLayer.setSource(mapMarkerSource)
   }
 
   if (mapInstance && !mapInstance.getLayers().getArray().includes(mapMarkerLayer)) {
@@ -1902,32 +2115,31 @@ function updateMapMarkers(shouldFit = false) {
   mapMarkerSource.clear()
   const coordinates = []
 
-  let mapLabelIndex = 1
-  const projectSequenceCounters = new globalThis.Map()
-
-  for (const asset of mapAssets.value || []) {
-    if (!isValidMapAsset(asset)) {
+  for (const group of buildDisplayMarkerGroups(mapAssets.value || [])) {
+    const assets = group.items.map((item) => item.asset)
+    if (assets.length === 0 || !group.center?.coordinate) {
       continue
     }
 
-    const latitude = parseCoordinate(asset.latitude)
-    const longitude = parseCoordinate(asset.longitude)
-    const coordinate = fromLonLat([longitude, latitude])
     const feature = new Feature({
-      geometry: new Point(coordinate),
+      geometry: new Point(group.center.coordinate),
     })
-    const projectSequenceKey = assetProjectId(asset) || markerProjectName(asset)
-    const projectSequenceIndex = (projectSequenceCounters.get(projectSequenceKey) || 0) + 1
-    projectSequenceCounters.set(projectSequenceKey, projectSequenceIndex)
 
-    feature.set('asset', asset)
-    feature.set('assets', [asset])
-    feature.set('point_count', 1)
-    feature.set('map_label', mapLabelIndex)
-    feature.set('project_sequence_label', projectSequenceIndex)
-    mapLabelIndex += 1
+    const labelItems = group.items.map((item) => buildMarkerLabelItem(
+      item.asset,
+      feature,
+      item.mapLabelIndex,
+      item.projectSequenceIndex,
+    ))
+
+    feature.set('asset', assets[0])
+    feature.set('assets', assets)
+    feature.set('point_count', assets.length)
+    feature.set('map_label', group.items[0]?.mapLabelIndex || 1)
+    feature.set('project_sequence_label', group.items[0]?.projectSequenceIndex || 1)
+    feature.set('marker_label_items', labelItems)
     mapMarkerSource.addFeature(feature)
-    coordinates.push(coordinate)
+    group.items.forEach((item) => coordinates.push(item.coordinate))
   }
 
   if (mapClusterSource) {
@@ -6474,6 +6686,12 @@ watch(markerLabelOptions, () => {
   refreshMarkerStyles()
 }, { deep: true })
 
+watch(markerClusterOptions, () => {
+  saveMarkerClusterOptions()
+  markerCountStyleCache.clear()
+  updateMapMarkers(false)
+}, { deep: true })
+
 function selectAsset(asset) {
   selectedAssetId.value = asset?.id ?? null
   refreshMarkerStyles()
@@ -9162,6 +9380,29 @@ onBeforeUnmount(() => {
                 <p><span class="legend-pin blue"></span>普通照片点位</p>
                 <p><span class="legend-pin orange"></span>当前选中照片 / 手工补点临时点</p>
                 <p><span class="legend-pin numbered">3</span>聚合点位 / 重合点位</p>
+                <section class="map-marker-cluster-settings" aria-label="点位聚合设置">
+                  <div class="map-marker-label-heading">
+                    <strong>点位聚合</strong>
+                    <span>按实际距离自动合并接近的照片点位</span>
+                  </div>
+                  <label class="map-marker-label-toggle">
+                    <input v-model="markerClusterOptions.enabled" type="checkbox" />
+                    <span>{{ markerClusterOptions.enabled ? '开启自动聚合' : '关闭自动聚合' }}</span>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>聚合距离</span>
+                    <select v-model.number="markerClusterOptions.radiusMeters" :disabled="!markerClusterOptions.enabled">
+                      <option
+                        v-for="option in markerClusterRadiusOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <p class="panel-muted">当前聚合：{{ markerClusterStatusText }}</p>
+                </section>
                 <p class="panel-muted">后续版本可继续增加道路、管网、井盖、施工范围等图层图例。</p>
               </div>
 

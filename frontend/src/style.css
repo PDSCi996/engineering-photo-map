@@ -2441,12 +2441,17 @@ select:focus {
   box-shadow: inset 4px 0 0 var(--pm-blue);
 }
 
-.map-marker-label-settings {
+.map-marker-label-settings,
+.map-marker-cluster-settings {
   margin-top: 14px;
   padding: 12px;
   border: 1px solid #dbe3ef;
   border-radius: 8px;
   background: #ffffff;
+}
+
+.map-marker-cluster-settings {
+  margin-bottom: 12px;
 }
 
 .map-marker-label-heading {
