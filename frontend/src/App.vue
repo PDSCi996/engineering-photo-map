@@ -294,6 +294,7 @@ const printMapPreview = ref({
   scaleText: '',
   scaleLabel: '',
   scaleBarWidth: 120,
+  basemapWarning: '',
 })
 
 const printPhotoPreview = ref({
@@ -2230,6 +2231,125 @@ function waitForMs(ms) {
   })
 }
 
+function maplibrePrintDebug(message, payload = undefined) {
+  if (payload === undefined) {
+    console.log(`[MapLibrePrintDebug] ${message}`)
+    return
+  }
+
+  console.log(`[MapLibrePrintDebug] ${message}`, payload)
+}
+
+function maplibrePrintWarn(message, payload = undefined) {
+  if (payload === undefined) {
+    console.warn(`[MapLibrePrintDebug] ${message}`)
+    return
+  }
+
+  console.warn(`[MapLibrePrintDebug] ${message}`, payload)
+}
+
+function loadImageFromDataUrl(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const image = new Image()
+    image.onload = () => resolve(image)
+    image.onerror = () => reject(new Error('Image data failed to load.'))
+    image.src = dataUrl
+  })
+}
+
+async function waitForMaplibreRenderForPrint() {
+  if (!maplibreInstance) {
+    return
+  }
+
+  try {
+    maplibreInstance.resize?.()
+    syncMaplibreToOpenLayers('print-capture')
+    maplibreInstance.triggerRepaint?.()
+  } catch (error) {
+    maplibrePrintWarn('render preparation failed', { error })
+  }
+
+  await new Promise((resolve) => {
+    let settled = false
+    const done = () => {
+      if (settled) {
+        return
+      }
+      settled = true
+      resolve()
+    }
+
+    try {
+      maplibreInstance.once?.('render', done)
+      window.setTimeout(done, 260)
+    } catch (error) {
+      maplibrePrintWarn('render wait failed', { error })
+      done()
+    }
+  })
+}
+
+async function captureCurrentVectorBasemapForPrint() {
+  const snapshot = maplibreContainerSnapshot()
+  maplibrePrintDebug('capture vector basemap start', {
+    activeBasemap: activeBasemap.value,
+    canvasWidth: snapshot.canvasWidth,
+    canvasHeight: snapshot.canvasHeight,
+  })
+
+  if (!isVectorBasemapKey(activeBasemap.value)) {
+    maplibrePrintDebug('capture vector basemap failed', {
+      activeBasemap: activeBasemap.value,
+      reason: 'active basemap is not vector',
+    })
+    return null
+  }
+
+  if (!maplibreInstance) {
+    maplibrePrintDebug('capture vector basemap failed', {
+      activeBasemap: activeBasemap.value,
+      reason: 'maplibre instance is unavailable',
+    })
+    return null
+  }
+
+  const canvas = maplibreInstance.getCanvas?.()
+  const width = canvas?.width || canvas?.clientWidth || 0
+  const height = canvas?.height || canvas?.clientHeight || 0
+
+  if (!canvas || !width || !height) {
+    maplibrePrintDebug('capture vector basemap failed', {
+      activeBasemap: activeBasemap.value,
+      canvasWidth: width,
+      canvasHeight: height,
+      reason: 'canvas size is empty',
+    })
+    return null
+  }
+
+  try {
+    await waitForMaplibreRenderForPrint()
+    const dataUrl = canvas.toDataURL('image/png')
+    maplibrePrintDebug('capture vector basemap success', {
+      activeBasemap: activeBasemap.value,
+      canvasWidth: width,
+      canvasHeight: height,
+    })
+    return dataUrl
+  } catch (error) {
+    maplibrePrintWarn('capture vector basemap failed', {
+      activeBasemap: activeBasemap.value,
+      canvasWidth: width,
+      canvasHeight: height,
+      reason: error?.message || String(error),
+      error,
+    })
+    return null
+  }
+}
+
 function fitMapToPrintableProjectPoints() {
   if (!mapInstance || mapPointStats.value.valid < 1) {
     return
@@ -2262,6 +2382,41 @@ async function captureCurrentMapImage() {
   const context = exportCanvas.getContext('2d')
   if (!context) {
     throw new Error('浏览器不支持地图截图画布。')
+  }
+
+  let basemapWarning = ''
+  if (isVectorBasemapKey(activeBasemap.value)) {
+    const vectorBasemapDataUrl = await captureCurrentVectorBasemapForPrint()
+    if (vectorBasemapDataUrl) {
+      try {
+        const vectorBasemapImage = await loadImageFromDataUrl(vectorBasemapDataUrl)
+        context.drawImage(vectorBasemapImage, 0, 0, exportCanvas.width, exportCanvas.height)
+        maplibrePrintDebug('print preview use vector basemap snapshot', {
+          activeBasemap: activeBasemap.value,
+          width: exportCanvas.width,
+          height: exportCanvas.height,
+        })
+      } catch (error) {
+        basemapWarning = '当前矢量底图打印截图失败，可切换标准地图后打印。'
+        context.fillStyle = '#eef3f8'
+        context.fillRect(0, 0, exportCanvas.width, exportCanvas.height)
+        maplibrePrintWarn('capture vector basemap failed', {
+          activeBasemap: activeBasemap.value,
+          reason: error?.message || String(error),
+          error,
+        })
+      }
+    } else {
+      basemapWarning = '当前矢量底图打印截图失败，可切换标准地图后打印。'
+      context.fillStyle = '#eef3f8'
+      context.fillRect(0, 0, exportCanvas.width, exportCanvas.height)
+    }
+  } else {
+    maplibrePrintDebug('print preview use standard basemap', {
+      activeBasemap: activeBasemap.value,
+      width: exportCanvas.width,
+      height: exportCanvas.height,
+    })
   }
 
   const canvases = mapInstance.getViewport().querySelectorAll('.ol-layer canvas, canvas.ol-layer')
@@ -2305,7 +2460,10 @@ async function captureCurrentMapImage() {
   context.globalAlpha = 1
   context.setTransform(1, 0, 0, 1, 0, 0)
 
-  return exportCanvas.toDataURL('image/png')
+  return {
+    imageUrl: exportCanvas.toDataURL('image/png'),
+    basemapWarning,
+  }
 }
 
 function chooseNiceScaleLength(rawMeters) {
@@ -2383,7 +2541,7 @@ async function openPrintMapPreview() {
     refreshMapSize()
     await nextTick()
 
-    const imageUrl = await captureCurrentMapImage()
+    const { imageUrl, basemapWarning } = await captureCurrentMapImage()
     const createdAt = new Date().toLocaleString('zh-CN', { hour12: false })
     const scaleInfo = mapScaleInfoForPreview()
 
@@ -2399,6 +2557,7 @@ async function openPrintMapPreview() {
       scaleText: scaleInfo.text,
       scaleLabel: scaleInfo.label,
       scaleBarWidth: scaleInfo.width,
+      basemapWarning,
     }
 
     showPlaceholderMessage(`地图打印预览已生成。
@@ -2440,6 +2599,9 @@ function printMapPreviewByBrowser() {
   const showTitle = printMapOptions.value.showTitle
   const showScale = printMapOptions.value.showScale
   const showNorth = printMapOptions.value.showNorth
+  const basemapWarningHtml = printMapPreview.value.basemapWarning
+    ? `<div class="warning">${escapeHtml(printMapPreview.value.basemapWarning)}</div>`
+    : ''
 
   const printWindow = window.open('', '_blank', 'width=1200,height=850')
   if (!printWindow) {
@@ -2462,6 +2624,7 @@ function printMapPreviewByBrowser() {
   .subtitle { margin-top: 3px; padding-bottom: 5px; text-align: center; color: #475569; font-size: 11px; border-bottom: 1px solid #cbd5e1; }
   .map-wrap { position: relative; flex: 1 1 auto; min-height: 0; margin-top: 6px; border: 1px solid #94a3b8; overflow: hidden; background: #e2e8f0; }
   .map-wrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .warning { position: absolute; left: 50%; top: 50%; max-width: min(520px, calc(100% - 40px)); transform: translate(-50%, -50%); padding: 10px 14px; border: 1px solid rgba(245,158,11,.36); border-radius: 8px; background: rgba(255,251,235,.92); color: #92400e; font-size: 12px; line-height: 1.45; text-align: center; box-shadow: 0 10px 24px rgba(15,23,42,.12); }
   .north { display: ${showNorth ? 'flex' : 'none'}; position: absolute; top: 12px; right: 12px; width: 42px; height: 60px; align-items: center; justify-content: center; flex-direction: column; border: 1px solid rgba(15,23,42,.18); border-radius: 10px; background: rgba(255,255,255,.92); box-shadow: 0 4px 12px rgba(15,23,42,.18); font-weight: 900; }
   .north span { font-size: 27px; line-height: .9; }
   .north strong { font-size: 13px; line-height: 1; }
@@ -2480,6 +2643,7 @@ function printMapPreviewByBrowser() {
     <div class="map-wrap">
       <img src="${printMapPreview.value.imageUrl}" alt="地图打印预览">
       <div class="north"><span>↑</span><strong>N</strong></div>
+      ${basemapWarningHtml}
       <div class="scale"><div class="scale-line" style="width:${Number(printMapPreview.value.scaleBarWidth) || 120}px"></div>${escapeHtml(printMapPreview.value.scaleText)}</div>
     </div>
     <div class="legend">
@@ -4415,6 +4579,7 @@ async function activateMaplibreBasemap(key, options = {}, requestId = beginBasem
         bearing: 0,
         pitch: 0,
         renderWorldCopies: false,
+        preserveDrawingBuffer: true,
       })
       maplibreInstance = instance
       disableMaplibreInteractions(instance)
@@ -8170,6 +8335,9 @@ onBeforeUnmount(() => {
             </div>
             <div class="print-preview-map-frame">
               <img :src="printMapPreview.imageUrl" alt="地图打印预览" />
+              <div v-if="printMapPreview.basemapWarning" class="print-preview-map-warning">
+                {{ printMapPreview.basemapWarning }}
+              </div>
               <div v-if="printMapOptions.showNorth" class="print-preview-north">
                 <span>↑</span>
                 <strong>N</strong>
