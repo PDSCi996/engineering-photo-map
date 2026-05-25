@@ -23,6 +23,9 @@ const SINGLE_ASSET_FOCUS_ZOOM = 17
 const REMARK_DIALOG_STORAGE_KEY = 'photo-map-remark-dialog-position'
 const ASSET_OPERATION_RECORDS_STORAGE_KEY = 'photo-map-asset-operation-records'
 const ASSET_OPERATION_RECORD_LIMIT = 200
+const PRINT_MAP_SCALE_STORAGE_KEY = 'photoMap.printMapScale'
+const PRINT_MAP_SCALE_DEFAULT = 3
+const PRINT_MAP_MAX_CANVAS_PIXELS = 80_000_000
 const REMARK_DIALOG_MARGIN = 8
 const REMARK_DIALOG_MIN_TOP = 88
 const REMARK_DIALOG_DEFAULT_WIDTH = 480
@@ -198,6 +201,42 @@ function isVectorBasemapKey(value) {
   return value === 'vector-colorful' || value === 'vector-territory'
 }
 
+const printMapScaleOptions = [
+  { value: 2, name: '2x 普通' },
+  { value: 3, name: '3x 高清，推荐' },
+  { value: 4, name: '4x 超清' },
+  { value: 6, name: '6x 极清' },
+  { value: 8, name: '8x 实验' },
+  { value: 10, name: '10x 极限' },
+]
+const printMapScaleValues = printMapScaleOptions.map((option) => option.value)
+
+function normalizePrintMapScale(value) {
+  const numeric = Number(value)
+  return printMapScaleValues.includes(numeric) ? numeric : PRINT_MAP_SCALE_DEFAULT
+}
+
+function loadStoredPrintMapScale() {
+  try {
+    return normalizePrintMapScale(window.localStorage.getItem(PRINT_MAP_SCALE_STORAGE_KEY))
+  } catch {
+    return PRINT_MAP_SCALE_DEFAULT
+  }
+}
+
+function savePrintMapScale(value) {
+  try {
+    window.localStorage.setItem(PRINT_MAP_SCALE_STORAGE_KEY, String(normalizePrintMapScale(value)))
+  } catch (error) {
+    console.warn('Save print map scale failed.', error)
+  }
+}
+
+function printMapScaleName(value) {
+  const normalized = normalizePrintMapScale(value)
+  return printMapScaleOptions.find((option) => option.value === normalized)?.name || `${normalized}x`
+}
+
 function loadStoredBasemapKey() {
   try {
     const stored = window.localStorage.getItem(BASEMAP_STORAGE_KEY)
@@ -253,6 +292,7 @@ const printMapOptions = ref({
   paperSize: 'A4',
   orientation: 'landscape',
   quality: 'standard',
+  renderScale: loadStoredPrintMapScale(),
   range: 'current_project',
   showScale: true,
   showNorth: true,
@@ -352,6 +392,8 @@ const printMapQualityText = computed(() => {
   return '标准'
 })
 
+const printMapScaleText = computed(() => printMapScaleName(printMapOptions.value.renderScale))
+
 const printMapRangeText = computed(() => {
   return printMapOptions.value.range === 'current_view' ? '当前地图视野' : '当前项目全部点位'
 })
@@ -366,7 +408,7 @@ const printMapElementText = computed(() => {
 })
 
 const printMapOptionText = computed(() => {
-  return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapQualityText.value} / ${printMapRangeText.value} / 显示：${printMapElementText.value}`
+  return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapQualityText.value} / ${printMapScaleText.value} / ${printMapRangeText.value} / 显示：${printMapElementText.value}`
 })
 
 const printPhotoOptionText = computed(() => {
@@ -2249,6 +2291,24 @@ function maplibrePrintWarn(message, payload = undefined) {
   console.warn(`[MapLibrePrintDebug] ${message}`, payload)
 }
 
+function mapPrintDpiDebug(message, payload = undefined) {
+  if (payload === undefined) {
+    console.log(`[MapPrintDpiDebug] ${message}`)
+    return
+  }
+
+  console.log(`[MapPrintDpiDebug] ${message}`, payload)
+}
+
+function mapPrintDpiWarn(message, payload = undefined) {
+  if (payload === undefined) {
+    console.warn(`[MapPrintDpiDebug] ${message}`)
+    return
+  }
+
+  console.warn(`[MapPrintDpiDebug] ${message}`, payload)
+}
+
 function loadImageFromDataUrl(dataUrl) {
   return new Promise((resolve, reject) => {
     const image = new Image()
@@ -2256,6 +2316,302 @@ function loadImageFromDataUrl(dataUrl) {
     image.onerror = () => reject(new Error('Image data failed to load.'))
     image.src = dataUrl
   })
+}
+
+function mapPrintScaleCandidates(requestedScale, width, height) {
+  const requested = normalizePrintMapScale(requestedScale)
+  const values = printMapScaleValues
+    .filter((value) => value <= requested)
+    .sort((a, b) => b - a)
+  const candidates = values.length ? values : [PRINT_MAP_SCALE_DEFAULT, 2]
+
+  return [...new Set([...candidates, 1])].filter((scale) => {
+    if (scale <= 1) {
+      return true
+    }
+
+    const pixels = Math.round(width * scale) * Math.round(height * scale)
+    if (pixels <= PRINT_MAP_MAX_CANVAS_PIXELS) {
+      return true
+    }
+
+    mapPrintDpiWarn('downgrade scale', {
+      requestedScale: requested,
+      skippedScale: scale,
+      printMapCssSize: [width, height],
+      offscreenMapPixelSize: [Math.round(width * scale), Math.round(height * scale)],
+      pixels,
+      maxPrintCanvasPixels: PRINT_MAP_MAX_CANVAS_PIXELS,
+    })
+    return false
+  })
+}
+
+function cloneCurrentMaplibreStyleForPrint() {
+  const style = maplibreInstance?.getStyle?.()
+  if (!style?.sources || !Array.isArray(style?.layers)) {
+    return null
+  }
+
+  return JSON.parse(JSON.stringify(style))
+}
+
+function waitForOffscreenMaplibreReady(map, timeoutMs = 12000) {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let loadSeen = false
+    let renderSeen = false
+    let idleSeen = false
+    let timeoutId = null
+    let softResolveId = null
+
+    const cleanup = () => {
+      if (timeoutId) {
+        window.clearTimeout(timeoutId)
+        timeoutId = null
+      }
+      if (softResolveId) {
+        window.clearTimeout(softResolveId)
+        softResolveId = null
+      }
+      try {
+        map.off?.('load', handleLoad)
+        map.off?.('render', handleRender)
+        map.off?.('idle', handleIdle)
+        map.off?.('error', handleError)
+      } catch {
+        // Ignore listener cleanup errors from a map that is already being removed.
+      }
+    }
+
+    const settle = (value, isError = false) => {
+      if (settled) {
+        return
+      }
+      settled = true
+      cleanup()
+      if (isError) {
+        reject(value)
+      } else {
+        resolve(value)
+      }
+    }
+
+    const scheduleSoftResolve = (reason) => {
+      if (softResolveId) {
+        return
+      }
+      softResolveId = window.setTimeout(() => {
+        settle({
+          reason,
+          loadSeen,
+          renderSeen,
+          idleSeen,
+        })
+      }, 850)
+    }
+
+    function handleLoad() {
+      loadSeen = true
+      mapPrintDpiDebug('offscreen map load event')
+      scheduleSoftResolve('load')
+    }
+
+    function handleRender() {
+      renderSeen = true
+      if (loadSeen) {
+        scheduleSoftResolve('render-after-load')
+      }
+    }
+
+    function handleIdle() {
+      idleSeen = true
+      settle({
+        reason: 'idle',
+        loadSeen,
+        renderSeen,
+        idleSeen,
+      })
+    }
+
+    function handleError(event) {
+      const error = event?.error
+      const message = `${error?.name || ''} ${error?.message || ''}`.toLowerCase()
+      if (loadSeen || message.includes('abort') || message.includes('cancel')) {
+        mapPrintDpiWarn('offscreen map non-fatal error', {
+          name: error?.name,
+          message: error?.message,
+          status: error?.status || error?.statusCode,
+        })
+        return
+      }
+
+      settle(error || new Error('Offscreen MapLibre map failed before load.'), true)
+    }
+
+    map.on?.('load', handleLoad)
+    map.on?.('render', handleRender)
+    map.on?.('idle', handleIdle)
+    map.on?.('error', handleError)
+
+    timeoutId = window.setTimeout(() => {
+      if (loadSeen || renderSeen) {
+        settle({
+          reason: 'timeout-with-render',
+          loadSeen,
+          renderSeen,
+          idleSeen,
+        })
+        return
+      }
+
+      settle(new Error('Offscreen MapLibre capture timeout.'), true)
+    }, timeoutMs)
+
+    try {
+      if (map.loaded?.()) {
+        handleLoad()
+      }
+      map.triggerRepaint?.()
+    } catch (error) {
+      settle(error, true)
+    }
+  })
+}
+
+async function captureOffscreenVectorBasemapAtScale(scale, width, height) {
+  const maplibregl = await loadMaplibre()
+  const style = cloneCurrentMaplibreStyleForPrint()
+  if (!style) {
+    throw new Error('Current MapLibre style is unavailable for print capture.')
+  }
+
+  const view = currentMaplibreView()
+  const renderWidth = Math.round(width * scale)
+  const renderHeight = Math.round(height * scale)
+  const renderZoom = view.zoom + Math.log2(scale)
+  const offscreenContainer = document.createElement('div')
+  offscreenContainer.className = 'print-maplibre-offscreen'
+  offscreenContainer.style.width = `${renderWidth}px`
+  offscreenContainer.style.height = `${renderHeight}px`
+  document.body.appendChild(offscreenContainer)
+
+  let offscreenMap = null
+  try {
+    mapPrintDpiDebug('start high dpi print capture', {
+      selectedScale: normalizePrintMapScale(printMapOptions.value.renderScale),
+      actualScale: scale,
+      printMapCssSize: [width, height],
+      offscreenMapPixelSize: [renderWidth, renderHeight],
+      activeBasemap: activeBasemap.value,
+      center: view.center,
+      zoom: view.zoom,
+      renderZoom,
+    })
+
+    offscreenMap = new maplibregl.Map({
+      container: offscreenContainer,
+      style,
+      center: view.center,
+      zoom: renderZoom,
+      minZoom: 0,
+      maxZoom: 24,
+      interactive: false,
+      attributionControl: false,
+      bearing: 0,
+      pitch: 0,
+      renderWorldCopies: false,
+      preserveDrawingBuffer: true,
+    })
+    disableMaplibreInteractions(offscreenMap)
+    await waitForOffscreenMaplibreReady(offscreenMap)
+    offscreenMap.resize?.()
+    offscreenMap.jumpTo?.({
+      center: view.center,
+      zoom: renderZoom,
+      bearing: 0,
+      pitch: 0,
+    })
+    offscreenMap.triggerRepaint?.()
+    await waitForMs(180)
+
+    const canvas = offscreenMap.getCanvas?.()
+    const canvasWidth = canvas?.width || canvas?.clientWidth || 0
+    const canvasHeight = canvas?.height || canvas?.clientHeight || 0
+    if (!canvas || !canvasWidth || !canvasHeight) {
+      throw new Error('Offscreen MapLibre canvas size is empty.')
+    }
+
+    const dataUrl = canvas.toDataURL('image/png')
+    mapPrintDpiDebug('capture success', {
+      selectedScale: normalizePrintMapScale(printMapOptions.value.renderScale),
+      actualScale: scale,
+      printMapCssSize: [width, height],
+      offscreenMapPixelSize: [renderWidth, renderHeight],
+      canvasSize: [canvasWidth, canvasHeight],
+      activeBasemap: activeBasemap.value,
+      center: view.center,
+      zoom: view.zoom,
+      renderZoom,
+    })
+    return dataUrl
+  } finally {
+    if (offscreenMap) {
+      try {
+        offscreenMap.remove()
+      } catch (error) {
+        mapPrintDpiWarn('offscreen map cleanup failed', { error })
+      }
+    }
+    offscreenContainer.remove()
+  }
+}
+
+async function captureHighDpiVectorBasemapForPrint(width, height, requestedScale) {
+  const candidates = mapPrintScaleCandidates(requestedScale, width, height)
+  let lastError = null
+
+  for (const scale of candidates) {
+    try {
+      if (scale <= 1) {
+        const dataUrl = await captureCurrentVectorBasemapForPrint()
+        if (!dataUrl) {
+          throw new Error('Normal vector capture returned empty image.')
+        }
+        return {
+          dataUrl,
+          actualScale: 1,
+          requestedScale: normalizePrintMapScale(requestedScale),
+          downgraded: normalizePrintMapScale(requestedScale) !== 1,
+        }
+      }
+
+      const dataUrl = await captureOffscreenVectorBasemapAtScale(scale, width, height)
+      return {
+        dataUrl,
+        actualScale: scale,
+        requestedScale: normalizePrintMapScale(requestedScale),
+        downgraded: scale !== normalizePrintMapScale(requestedScale),
+      }
+    } catch (error) {
+      lastError = error
+      mapPrintDpiWarn('capture failed', {
+        activeBasemap: activeBasemap.value,
+        attemptedScale: scale,
+        requestedScale: normalizePrintMapScale(requestedScale),
+        reason: error?.message || String(error),
+        error,
+      })
+    }
+  }
+
+  mapPrintDpiWarn('fallback to normal capture failed', {
+    activeBasemap: activeBasemap.value,
+    requestedScale: normalizePrintMapScale(requestedScale),
+    reason: lastError?.message || String(lastError),
+    error: lastError,
+  })
+  return null
 }
 
 async function waitForMaplibreRenderForPrint() {
@@ -2362,7 +2718,7 @@ function fitMapToPrintableProjectPoints() {
   updateMapMarkers(true)
 }
 
-async function captureCurrentMapImage() {
+async function captureCurrentMapImageLegacy() {
   if (!mapInstance) {
     throw new Error('地图尚未初始化。')
   }
@@ -2446,6 +2802,148 @@ async function captureCurrentMapImage() {
       const width = Number.parseFloat(canvas.style.width) || canvas.width
       const height = Number.parseFloat(canvas.style.height) || canvas.height
       context.setTransform(width / canvas.width, 0, 0, height / canvas.height, 0, 0)
+    }
+
+    const backgroundColor = parent?.style?.backgroundColor
+    if (backgroundColor) {
+      context.fillStyle = backgroundColor
+      context.fillRect(0, 0, canvas.width, canvas.height)
+    }
+
+    context.drawImage(canvas, 0, 0)
+  })
+
+  context.globalAlpha = 1
+  context.setTransform(1, 0, 0, 1, 0, 0)
+
+  return {
+    imageUrl: exportCanvas.toDataURL('image/png'),
+    basemapWarning,
+  }
+}
+
+async function captureCurrentMapImage() {
+  if (!mapInstance) {
+    throw new Error('地图尚未初始化。')
+  }
+
+  mapInstance.renderSync()
+  await waitForMs(180)
+
+  const size = mapInstance.getSize()
+  if (!size || size.length < 2 || !size[0] || !size[1]) {
+    throw new Error('地图尺寸异常，无法生成预览。')
+  }
+
+  const cssWidth = Math.round(size[0])
+  const cssHeight = Math.round(size[1])
+  const requestedScale = normalizePrintMapScale(printMapOptions.value.renderScale)
+  let outputScale = 1
+  let basemapWarning = ''
+  const exportCanvas = document.createElement('canvas')
+  exportCanvas.width = cssWidth
+  exportCanvas.height = cssHeight
+
+  const context = exportCanvas.getContext('2d')
+  if (!context) {
+    throw new Error('浏览器不支持地图截图画布。')
+  }
+
+  if (isVectorBasemapKey(activeBasemap.value)) {
+    const vectorCapture = await captureHighDpiVectorBasemapForPrint(cssWidth, cssHeight, requestedScale)
+    if (vectorCapture?.dataUrl) {
+      try {
+        outputScale = Math.max(1, Number(vectorCapture.actualScale) || 1)
+        exportCanvas.width = Math.round(cssWidth * outputScale)
+        exportCanvas.height = Math.round(cssHeight * outputScale)
+        context.setTransform(1, 0, 0, 1, 0, 0)
+        context.clearRect(0, 0, exportCanvas.width, exportCanvas.height)
+
+        const vectorBasemapImage = await loadImageFromDataUrl(vectorCapture.dataUrl)
+        context.drawImage(vectorBasemapImage, 0, 0, exportCanvas.width, exportCanvas.height)
+        maplibrePrintDebug('print preview use vector basemap snapshot', {
+          activeBasemap: activeBasemap.value,
+          requestedScale: vectorCapture.requestedScale,
+          actualScale: vectorCapture.actualScale,
+          width: cssWidth,
+          height: cssHeight,
+          outputWidth: exportCanvas.width,
+          outputHeight: exportCanvas.height,
+        })
+        mapPrintDpiDebug('print preview use vector basemap snapshot', {
+          activeBasemap: activeBasemap.value,
+          requestedScale: vectorCapture.requestedScale,
+          actualScale: vectorCapture.actualScale,
+          printMapCssSize: [cssWidth, cssHeight],
+          outputPixelSize: [exportCanvas.width, exportCanvas.height],
+        })
+        if (vectorCapture.downgraded && vectorCapture.actualScale > 1) {
+          basemapWarning = `当前倍率较高，已自动降级到 ${vectorCapture.actualScale}x 生成。`
+        } else if (vectorCapture.actualScale <= 1 && vectorCapture.requestedScale > 1) {
+          basemapWarning = '高清截图失败，已使用普通矢量截图生成。'
+        }
+      } catch (error) {
+        basemapWarning = '当前矢量底图打印截图失败，可切换标准地图后打印。'
+        context.fillStyle = '#eef3f8'
+        context.fillRect(0, 0, exportCanvas.width, exportCanvas.height)
+        maplibrePrintWarn('capture vector basemap failed', {
+          activeBasemap: activeBasemap.value,
+          reason: error?.message || String(error),
+          error,
+        })
+      }
+    } else {
+      basemapWarning = '当前矢量底图打印截图失败，可切换标准地图后打印。'
+      context.fillStyle = '#eef3f8'
+      context.fillRect(0, 0, exportCanvas.width, exportCanvas.height)
+    }
+  } else {
+    maplibrePrintDebug('print preview use standard basemap', {
+      activeBasemap: activeBasemap.value,
+      width: exportCanvas.width,
+      height: exportCanvas.height,
+    })
+    mapPrintDpiDebug('print preview use standard basemap', {
+      activeBasemap: activeBasemap.value,
+      selectedScale: requestedScale,
+      note: 'standard raster basemap keeps existing capture logic',
+    })
+  }
+
+  const canvases = mapInstance.getViewport().querySelectorAll('.ol-layer canvas, canvas.ol-layer')
+  canvases.forEach((canvas) => {
+    if (!canvas.width || !canvas.height) {
+      return
+    }
+
+    const parent = canvas.parentNode
+    const opacity = parent?.style?.opacity || canvas.style.opacity || '1'
+    context.globalAlpha = Number(opacity) || 1
+
+    const transform = canvas.style.transform
+    if (transform && transform.startsWith('matrix(')) {
+      const matrix = transform
+        .replace(/^matrix\(/, '')
+        .replace(/\)$/, '')
+        .split(',')
+        .map((value) => Number(value.trim()))
+
+      if (matrix.length === 6 && matrix.every((value) => Number.isFinite(value))) {
+        context.setTransform(
+          matrix[0] * outputScale,
+          matrix[1] * outputScale,
+          matrix[2] * outputScale,
+          matrix[3] * outputScale,
+          matrix[4] * outputScale,
+          matrix[5] * outputScale,
+        )
+      } else {
+        context.setTransform(outputScale, 0, 0, outputScale, 0, 0)
+      }
+    } else {
+      const width = Number.parseFloat(canvas.style.width) || canvas.width
+      const height = Number.parseFloat(canvas.style.height) || canvas.height
+      context.setTransform((width / canvas.width) * outputScale, 0, 0, (height / canvas.height) * outputScale, 0, 0)
     }
 
     const backgroundColor = parent?.style?.backgroundColor
@@ -7190,6 +7688,10 @@ watch(currentProject, async (project) => {
   }
 })
 
+watch(() => printMapOptions.value.renderScale, (value) => {
+  savePrintMapScale(value)
+})
+
 onMounted(async () => {
   loadAssetOperationRecords()
   syncRoute()
@@ -8074,6 +8576,14 @@ onBeforeUnmount(() => {
                       </select>
                     </label>
                     <label class="print-option-row">
+                      <span>地图清晰度</span>
+                      <select v-model.number="printMapOptions.renderScale">
+                        <option v-for="option in printMapScaleOptions" :key="option.value" :value="option.value">
+                          {{ option.name }}
+                        </option>
+                      </select>
+                    </label>
+                    <label class="print-option-row">
                       <span>打印范围</span>
                       <select v-model="printMapOptions.range">
                         <option value="current_project">当前项目全部点位</option>
@@ -8088,6 +8598,7 @@ onBeforeUnmount(() => {
                     <label><input v-model="printMapOptions.showPointNumber" type="checkbox"> 显示点位编号</label>
                   </div>
                   <p class="print-option-summary">当前地图参数：{{ printMapOptionText }}</p>
+                  <p class="print-option-hint">倍率越高，地图文字越清晰，但生成更慢，8x/10x 可能导致浏览器卡顿或失败。</p>
                 </div>
 
                 <div class="print-options-box compact">
@@ -8133,7 +8644,7 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="empty-box">
-                QGIS 使用建议：正式留档时优先使用“一键导出 QGIS 资料包 ZIP”；打印出图当前已支持地图预览、照片清单预览和打印资料包说明。正式 PDF 与 ZIP 后续版本再增强。
+                QGIS 使用建议：正式留档时优先使用“一键导出 QGIS 资料包 ZIP”；当前地图打印支持矢量底图高清截图输出；倍率越高越清晰，但生成时间和浏览器占用越高。正式制图级 PDF 后续版本继续增强。
               </div>
             </div>
           </template>
@@ -8359,7 +8870,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="preview-info">
-          <p><strong>说明：</strong>本版保留地图打印标题、项目信息、米制比例尺、指北针、图例和页脚；当前采用浏览器打印，正式 PDF 后续版本再增强。</p>
+          <p><strong>说明：</strong>当前地图打印支持矢量底图高清截图输出；倍率越高越清晰，但生成时间和浏览器占用越高。正式制图级 PDF 后续版本继续增强。</p>
           <p><strong>当前参数：</strong>{{ printMapPreview.optionsText }}</p>
         </div>
 
