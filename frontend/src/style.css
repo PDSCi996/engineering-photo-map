@@ -3562,6 +3562,16 @@ select:focus {
   pointer-events: none;
 }
 
+.print-map-capture-offscreen {
+  position: fixed;
+  left: -100000px;
+  top: -100000px;
+  z-index: -1;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .print-preview-modal {
   width: min(1180px, 96vw);
   max-height: 94vh;
@@ -3641,8 +3651,9 @@ select:focus {
 
 .print-preview-map-frame {
   position: relative;
-  flex: 1 1 auto;
-  min-height: 560px;
+  flex: 0 0 auto;
+  aspect-ratio: 1.482 / 1;
+  min-height: 0;
   overflow: hidden;
   border: 1px solid #94a3b8;
   background: #dbeafe;
@@ -4063,13 +4074,16 @@ select:focus {
 
 /* V0.3.26 打印地图细节补充 */
 .print-preview-sheet.paper-portrait .print-preview-map-frame {
-  min-height: 820px;
+  aspect-ratio: 0.716 / 1;
+  min-height: 0;
 }
 
 .print-preview-sheet.paper-a3.paper-portrait .print-preview-map-frame {
-  min-height: 960px;
+  aspect-ratio: 0.697 / 1;
+  min-height: 0;
 }
 
 .print-preview-sheet.paper-a3.paper-landscape .print-preview-map-frame {
-  min-height: 630px;
+  aspect-ratio: 1.397 / 1;
+  min-height: 0;
 }

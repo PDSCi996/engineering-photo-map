@@ -4084,6 +4084,32 @@ function waitForMs(ms) {
   })
 }
 
+function waitForOpenLayersRenderComplete(timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    if (!mapInstance?.once) {
+      window.setTimeout(resolve, Math.min(timeoutMs, 240))
+      return
+    }
+
+    let settled = false
+    let renderCompleteKey = null
+    const finish = () => {
+      if (settled) {
+        return
+      }
+      settled = true
+      if (renderCompleteKey) {
+        unByKey(renderCompleteKey)
+      }
+      resolve()
+    }
+
+    renderCompleteKey = mapInstance.once('rendercomplete', finish)
+    window.setTimeout(finish, timeoutMs)
+    mapInstance.render?.()
+  })
+}
+
 function maplibrePrintDebug(message, payload = undefined) {
   if (payload === undefined) {
     console.log(`[MapLibrePrintDebug] ${message}`)
@@ -4136,6 +4162,149 @@ function loadImageFromDataUrl(dataUrl) {
     image.onerror = () => reject(new Error('Image data failed to load.'))
     image.src = dataUrl
   })
+}
+
+function printMapPaperSizeMm() {
+  const paperSize = String(printMapOptions.value.paperSize || 'A4').toUpperCase()
+  const landscape = printMapOptions.value.orientation !== 'portrait'
+  const base = paperSize === 'A3'
+    ? { width: 297, height: 420 }
+    : { width: 210, height: 297 }
+
+  return landscape
+    ? { width: base.height, height: base.width }
+    : base
+}
+
+function printMapTargetAspect() {
+  const paper = printMapPaperSizeMm()
+  const horizontalPadding = 8
+  const verticalPadding = 7.5
+  const headerHeight = 5
+  const mapGap = 2.5
+  const width = Math.max(1, paper.width - horizontalPadding)
+  const height = Math.max(1, paper.height - verticalPadding - headerHeight - mapGap)
+
+  return width / height
+}
+
+function printMapCaptureCssSize(mapSize) {
+  const width = Math.max(320, Math.round(Number(mapSize?.[0]) || 1024))
+  const height = Math.max(240, Math.round(Number(mapSize?.[1]) || 768))
+  const targetAspect = printMapTargetAspect()
+  const currentAspect = width / height
+
+  if (!Number.isFinite(targetAspect) || targetAspect <= 0) {
+    return { width, height, targetAspect: currentAspect }
+  }
+
+  if (currentAspect > targetAspect) {
+    return {
+      width,
+      height: Math.max(240, Math.round(width / targetAspect)),
+      targetAspect,
+    }
+  }
+
+  return {
+    width: Math.max(320, Math.round(height * targetAspect)),
+    height,
+    targetAspect,
+  }
+}
+
+function expandExtentToAspect(extent, targetAspect) {
+  if (!Array.isArray(extent) || extent.length < 4 || !Number.isFinite(targetAspect) || targetAspect <= 0) {
+    return extent
+  }
+
+  const [minX, minY, maxX, maxY] = extent.map((value) => Number(value))
+  const width = maxX - minX
+  const height = maxY - minY
+
+  if (![minX, minY, maxX, maxY, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+    return extent
+  }
+
+  const centerX = (minX + maxX) / 2
+  const centerY = (minY + maxY) / 2
+  const currentAspect = width / height
+
+  if (currentAspect > targetAspect) {
+    const expandedHeight = width / targetAspect
+    const halfHeight = expandedHeight / 2
+    return [minX, centerY - halfHeight, maxX, centerY + halfHeight]
+  }
+
+  const expandedWidth = height * targetAspect
+  const halfWidth = expandedWidth / 2
+  return [centerX - halfWidth, minY, centerX + halfWidth, maxY]
+}
+
+async function enterPrintMapCaptureView() {
+  if (!mapInstance || !mapTarget.value) {
+    return async () => {}
+  }
+
+  const view = mapInstance.getView()
+  const originalTarget = mapInstance.getTargetElement?.() || mapTarget.value
+  const originalSize = mapInstance.getSize?.() || [1024, 768]
+  const captureSize = printMapCaptureCssSize(originalSize)
+  const originalState = {
+    center: view.getCenter()?.slice?.() || view.getCenter(),
+    zoom: view.getZoom(),
+    resolution: view.getResolution(),
+    rotation: view.getRotation?.() || 0,
+  }
+  const originalExtent = view.calculateExtent(originalSize)
+  const expandedExtent = expandExtentToAspect(originalExtent, captureSize.targetAspect)
+  const offscreenContainer = document.createElement('div')
+  offscreenContainer.className = 'print-map-capture-offscreen'
+  offscreenContainer.style.width = `${captureSize.width}px`
+  offscreenContainer.style.height = `${captureSize.height}px`
+  document.body.appendChild(offscreenContainer)
+
+  printMapDebug('print capture expanded bounds', {
+    originalSize,
+    captureSize,
+    targetAspect: captureSize.targetAspect,
+    originalExtent,
+    expandedExtent,
+  })
+
+  mapInstance.setTarget(offscreenContainer)
+  mapInstance.updateSize()
+  view.fit(expandedExtent, {
+    size: [captureSize.width, captureSize.height],
+    padding: [0, 0, 0, 0],
+    duration: 0,
+  })
+  refreshMarkerLabelAvoidanceLayout()
+  mapInstance.renderSync()
+  await waitForOpenLayersRenderComplete(1600)
+  await waitForMs(120)
+
+  return async () => {
+    if (Number.isFinite(originalState.rotation) && view.setRotation) {
+      view.setRotation(originalState.rotation)
+    }
+    if (Array.isArray(originalState.center)) {
+      view.setCenter(originalState.center)
+    }
+    if (Number.isFinite(originalState.resolution)) {
+      view.setResolution(originalState.resolution)
+    } else if (Number.isFinite(originalState.zoom)) {
+      view.setZoom(originalState.zoom)
+    }
+
+    mapInstance?.setTarget(originalTarget)
+    mapInstance?.updateSize()
+    offscreenContainer.remove()
+    await nextTick()
+    refreshMarkerLabelAvoidanceLayout()
+    mapInstance?.renderSync?.()
+    scheduleMaplibreSync('print-capture-restore')
+  }
 }
 
 function mapPrintScaleCandidates(requestedScale, width, height) {
@@ -4409,10 +4578,7 @@ async function captureHighDpiVectorBasemapForPrint(width, height, requestedScale
   for (const scale of candidates) {
     try {
       if (scale <= 1) {
-        const dataUrl = await captureCurrentVectorBasemapForPrint()
-        if (!dataUrl) {
-          throw new Error('Normal vector capture returned empty image.')
-        }
+        const dataUrl = await captureOffscreenVectorBasemapAtScale(1, width, height)
         return {
           dataUrl,
           actualScale: 1,
@@ -4662,12 +4828,16 @@ async function captureCurrentMapImage() {
     throw new Error('地图尚未初始化。')
   }
 
+  const restorePrintCaptureView = await enterPrintMapCaptureView()
+
+  try {
   refreshMarkerLabelAvoidanceLayout()
   printMapDebug('print render start', printMapStateSnapshot({
     requestedScale: normalizePrintMapScale(printMapOptions.value.renderScale),
   }))
   mapInstance.renderSync()
-  await waitForMs(180)
+  await waitForOpenLayersRenderComplete(1200)
+  await waitForMs(120)
 
   const size = mapInstance.getSize()
   if (!size || size.length < 2 || !size[0] || !size[1]) {
@@ -4807,6 +4977,9 @@ async function captureCurrentMapImage() {
   return {
     imageUrl: exportCanvas.toDataURL('image/png'),
     basemapWarning,
+  }
+  } finally {
+    await restorePrintCaptureView()
   }
 }
 
