@@ -3577,7 +3577,7 @@ select:focus {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 18px;
+  padding: 10px;
   background: #e2e8f0;
 }
 
@@ -3585,10 +3585,10 @@ select:focus {
   width: min(100%, 1040px);
   min-height: 640px;
   margin: 0 auto;
-  padding: 18px 20px 16px;
+  padding: 7px 8px 8px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   background: #ffffff;
   color: #0f172a;
   border: 1px solid #cbd5e1;
@@ -3621,16 +3621,17 @@ select:focus {
 
 .print-preview-subtitle {
   text-align: center;
-  color: #64748b;
-  font-size: 12px;
+  color: #334155;
+  font-size: 10px;
+  line-height: 1.25;
 }
 
 .print-map-header-meta {
   display: flex;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 6px 16px;
-  padding-bottom: 6px;
+  gap: 2px 12px;
+  padding-bottom: 4px;
   border-bottom: 1px solid #e2e8f0;
 }
 
@@ -3641,7 +3642,7 @@ select:focus {
 .print-preview-map-frame {
   position: relative;
   flex: 1 1 auto;
-  min-height: 390px;
+  min-height: 560px;
   overflow: hidden;
   border: 1px solid #94a3b8;
   background: #dbeafe;
@@ -3720,7 +3721,7 @@ select:focus {
 }
 
 .print-preview-legend {
-  display: flex;
+  display: none !important;
   justify-content: space-between;
   gap: 12px;
   padding: 6px 8px;
@@ -3737,7 +3738,7 @@ select:focus {
 }
 
 .print-preview-meta {
-  display: flex;
+  display: none !important;
   justify-content: space-between;
   gap: 12px;
   padding-top: 4px;
@@ -3749,6 +3750,10 @@ select:focus {
 
 .print-preview-meta span:last-child {
   text-align: right;
+}
+
+.print-preview-modal .preview-info {
+  display: none !important;
 }
 
 @media print {
@@ -4058,13 +4063,13 @@ select:focus {
 
 /* V0.3.26 打印地图细节补充 */
 .print-preview-sheet.paper-portrait .print-preview-map-frame {
-  min-height: 620px;
+  min-height: 820px;
 }
 
 .print-preview-sheet.paper-a3.paper-portrait .print-preview-map-frame {
-  min-height: 760px;
+  min-height: 960px;
 }
 
 .print-preview-sheet.paper-a3.paper-landscape .print-preview-map-frame {
-  min-height: 430px;
+  min-height: 630px;
 }

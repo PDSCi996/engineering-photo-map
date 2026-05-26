@@ -4940,7 +4940,6 @@ function printMapPreviewByBrowser() {
 
   const paperSize = printMapPreview.value.paperSize || 'A4'
   const orientation = printMapPreview.value.orientation || 'landscape'
-  const showTitle = printMapOptions.value.showTitle
   const showScale = printMapOptions.value.showScale
   const showNorth = printMapOptions.value.showNorth
   const basemapWarningHtml = printMapPreview.value.basemapWarning
@@ -4959,30 +4958,26 @@ function printMapPreviewByBrowser() {
 <meta charset="utf-8">
 <title>${escapeHtml(printMapPreview.value.title)}</title>
 <style>
-  @page { size: ${paperSize} ${orientation}; margin: 8mm; }
+  @page { size: ${paperSize} ${orientation}; margin: 4mm; }
   * { box-sizing: border-box; }
   html, body { width: 100%; height: 100%; }
   body { margin: 0; background: #fff; color: #0f172a; font-family: "Microsoft YaHei", Arial, sans-serif; }
-  .sheet { width: 100%; height: 100vh; padding: 6mm 7mm 5mm; background: #fff; display: flex; flex-direction: column; overflow: hidden; page-break-after: avoid; break-after: avoid; }
-  .title { display: ${showTitle ? 'block' : 'none'}; margin: 0; text-align: center; font-size: 20px; line-height: 1.2; font-weight: 900; letter-spacing: .5px; }
-  .subtitle { margin-top: 3px; padding-bottom: 5px; text-align: center; color: #475569; font-size: 11px; border-bottom: 1px solid #cbd5e1; }
-  .map-wrap { position: relative; flex: 1 1 auto; min-height: 0; margin-top: 6px; border: 1px solid #94a3b8; overflow: hidden; background: #e2e8f0; }
+  .sheet { width: 100%; height: 100vh; padding: 3.5mm 4mm 4mm; background: #fff; display: flex; flex-direction: column; overflow: hidden; page-break-after: avoid; break-after: avoid; }
+  .subtitle { flex: 0 0 auto; min-height: 0; padding: 0 0 2.5mm; text-align: center; color: #334155; font-size: 9.5px; line-height: 1.25; border-bottom: 1px solid #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .map-wrap { position: relative; flex: 1 1 auto; min-height: 0; margin-top: 2.5mm; border: 1px solid #94a3b8; overflow: hidden; background: #e2e8f0; }
   .map-wrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .legend, .footer { display: none !important; }
   .warning { position: absolute; left: 50%; top: 50%; max-width: min(520px, calc(100% - 40px)); transform: translate(-50%, -50%); padding: 10px 14px; border: 1px solid rgba(245,158,11,.36); border-radius: 8px; background: rgba(255,251,235,.92); color: #92400e; font-size: 12px; line-height: 1.45; text-align: center; box-shadow: 0 10px 24px rgba(15,23,42,.12); }
   .north { display: ${showNorth ? 'flex' : 'none'}; position: absolute; top: 12px; right: 12px; width: 42px; height: 60px; align-items: center; justify-content: center; flex-direction: column; border: 1px solid rgba(15,23,42,.18); border-radius: 10px; background: rgba(255,255,255,.92); box-shadow: 0 4px 12px rgba(15,23,42,.18); font-weight: 900; }
   .north span { font-size: 27px; line-height: .9; }
   .north strong { font-size: 13px; line-height: 1; }
   .scale { display: ${showScale ? 'block' : 'none'}; position: absolute; left: 12px; bottom: 12px; min-width: 160px; padding: 6px 8px; border: 1px solid rgba(15,23,42,.16); border-radius: 8px; background: rgba(255,255,255,.94); color: #0f172a; font-size: 10px; font-weight: 800; box-shadow: 0 3px 10px rgba(15,23,42,.15); }
   .scale-line { height: 8px; border-left: 3px solid #0f172a; border-right: 3px solid #0f172a; border-bottom: 3px solid #0f172a; margin-bottom: 4px; }
-  .legend { margin-top: 5px; display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #334155; font-size: 10px; line-height: 1.35; }
-  .legend b { color: #0f172a; }
-  .footer { margin-top: 3px; display: flex; justify-content: space-between; gap: 12px; color: #64748b; font-size: 9px; border-top: 1px solid #e2e8f0; padding-top: 3px; }
   @media print { body { background: #fff; } .sheet { height: 100vh; } }
 </style>
 </head>
 <body>
   <div class="sheet">
-    <h1 class="title">${escapeHtml(printMapPreview.value.title)}</h1>
     <div class="subtitle">项目名称：${escapeHtml(currentProjectName.value)}　点位数量：${escapeHtml(printMapPreview.value.pointCount)} 个　生成时间：${escapeHtml(printMapPreview.value.createdAt)}　纸张：${escapeHtml(paperSize)} ${escapeHtml(orientation === 'landscape' ? '横向' : '纵向')}</div>
     <div class="map-wrap">
       <img src="${printMapPreview.value.imageUrl}" alt="地图打印预览">
@@ -10956,7 +10951,6 @@ onBeforeUnmount(() => {
 
         <div class="print-preview-body">
           <div :class="printMapPreviewPaperClass">
-            <h3 v-if="printMapOptions.showTitle" class="print-preview-title">{{ printMapPreview.title }}</h3>
             <div class="print-preview-subtitle print-map-header-meta">
               <span>项目名称：{{ currentProjectName }}</span>
               <span>点位数量：{{ printMapPreview.pointCount }} 个</span>
