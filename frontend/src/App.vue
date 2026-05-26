@@ -223,6 +223,14 @@ const MARKER_LABEL_LINE_STORAGE_KEYS = {
   strokeStyle: 'photoMap.markerLabelLine.strokeStyle',
 }
 
+const MARKER_LABEL_AVOIDANCE_STORAGE_KEYS = {
+  enabled: 'photoMap.markerLabelAvoidance.enabled',
+  mode: 'photoMap.markerLabelAvoidance.mode',
+  strength: 'photoMap.markerLabelAvoidance.strength',
+  spacingPx: 'photoMap.markerLabelAvoidance.spacingPx',
+  maxOffsetPx: 'photoMap.markerLabelAvoidance.maxOffsetPx',
+}
+
 const POINT_MARKER_STYLE_STORAGE_KEY = 'photo-map-point-marker-style'
 
 // 点位标签用于主地图交互层，打印预览通过当前地图截图同步呈现。
@@ -292,6 +300,35 @@ const markerLabelLineStrokeOptions = [
   { value: 'dotted', label: '点线' },
 ]
 
+const markerLabelAvoidanceModeOptions = [
+  { value: 'auto', label: '自动' },
+  { value: 'right', label: '向右排列' },
+  { value: 'left', label: '向左排列' },
+  { value: 'split', label: '左右分列' },
+  { value: 'surround', label: '环绕散开' },
+]
+
+const markerLabelAvoidanceStrengthOptions = [
+  { value: 'compact', label: '紧凑' },
+  { value: 'standard', label: '标准' },
+  { value: 'loose', label: '宽松' },
+]
+
+const markerLabelAvoidanceSpacingOptions = [
+  { value: 8, label: '8 px' },
+  { value: 12, label: '12 px' },
+  { value: 16, label: '16 px' },
+  { value: 24, label: '24 px' },
+  { value: 32, label: '32 px' },
+]
+
+const markerLabelAvoidanceMaxOffsetOptions = [
+  { value: 40, label: '40 px' },
+  { value: 80, label: '80 px' },
+  { value: 120, label: '120 px' },
+  { value: 200, label: '200 px' },
+]
+
 const pointMarkerStyleOptions = [
   { value: 'pin', label: '指针' },
   { value: 'dot', label: '小圆点' },
@@ -359,6 +396,18 @@ function saveMarkerLabelLineOptions() {
   }
 }
 
+function saveMarkerLabelAvoidanceOptions() {
+  try {
+    window.localStorage.setItem(MARKER_LABEL_AVOIDANCE_STORAGE_KEYS.enabled, String(markerLabelAvoidanceOptions.value.enabled))
+    window.localStorage.setItem(MARKER_LABEL_AVOIDANCE_STORAGE_KEYS.mode, markerLabelAvoidanceOptions.value.mode)
+    window.localStorage.setItem(MARKER_LABEL_AVOIDANCE_STORAGE_KEYS.strength, markerLabelAvoidanceOptions.value.strength)
+    window.localStorage.setItem(MARKER_LABEL_AVOIDANCE_STORAGE_KEYS.spacingPx, String(markerLabelAvoidanceOptions.value.spacingPx))
+    window.localStorage.setItem(MARKER_LABEL_AVOIDANCE_STORAGE_KEYS.maxOffsetPx, String(markerLabelAvoidanceOptions.value.maxOffsetPx))
+  } catch {
+    // 标签避让是轻量偏好设置，localStorage 不可用时不影响地图主功能。
+  }
+}
+
 function savePointMarkerStyle() {
   try {
     window.localStorage.setItem(POINT_MARKER_STYLE_STORAGE_KEY, pointMarkerStyle.value)
@@ -388,6 +437,14 @@ const markerLabelLineOptions = ref({
   strokeStyle: storedOptionValue(MARKER_LABEL_LINE_STORAGE_KEYS.strokeStyle, markerLabelLineStrokeOptions, 'solid'),
 })
 
+const markerLabelAvoidanceOptions = ref({
+  enabled: storedBooleanValue(MARKER_LABEL_AVOIDANCE_STORAGE_KEYS.enabled, true),
+  mode: storedOptionValue(MARKER_LABEL_AVOIDANCE_STORAGE_KEYS.mode, markerLabelAvoidanceModeOptions, 'auto'),
+  strength: storedOptionValue(MARKER_LABEL_AVOIDANCE_STORAGE_KEYS.strength, markerLabelAvoidanceStrengthOptions, 'standard'),
+  spacingPx: storedNumberOptionValue(MARKER_LABEL_AVOIDANCE_STORAGE_KEYS.spacingPx, markerLabelAvoidanceSpacingOptions, 12),
+  maxOffsetPx: storedNumberOptionValue(MARKER_LABEL_AVOIDANCE_STORAGE_KEYS.maxOffsetPx, markerLabelAvoidanceMaxOffsetOptions, 120),
+})
+
 const pointMarkerStyle = ref(storedOptionValue(POINT_MARKER_STYLE_STORAGE_KEY, pointMarkerStyleOptions, 'pin'))
 
 const markerClusterStatusText = computed(() => {
@@ -406,6 +463,16 @@ const markerLabelLineStatusText = computed(() => {
   const shapeText = markerLabelLineShapeOptions.find((option) => option.value === markerLabelLineOptions.value.shape)?.label || '直线'
   const strokeText = markerLabelLineStrokeOptions.find((option) => option.value === markerLabelLineOptions.value.strokeStyle)?.label || '实线'
   return `开启 / ${markerLabelLineOptions.value.lengthPx}px / ${markerLabelLineOptions.value.widthPx}px / ${shapeText} / ${strokeText}`
+})
+
+const markerLabelAvoidanceStatusText = computed(() => {
+  if (!markerLabelAvoidanceOptions.value.enabled) {
+    return '关闭'
+  }
+
+  const modeText = markerLabelAvoidanceModeOptions.find((option) => option.value === markerLabelAvoidanceOptions.value.mode)?.label || '自动'
+  const strengthText = markerLabelAvoidanceStrengthOptions.find((option) => option.value === markerLabelAvoidanceOptions.value.strength)?.label || '标准'
+  return `开启 / ${modeText} / ${strengthText} / ${markerLabelAvoidanceOptions.value.spacingPx}px / 最大${markerLabelAvoidanceOptions.value.maxOffsetPx}px`
 })
 
 const printMapScaleOptions = [
@@ -615,7 +682,7 @@ const printMapElementText = computed(() => {
 })
 
 const printMapOptionText = computed(() => {
-  return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapQualityText.value} / ${printMapScaleText.value} / ${printMapRangeText.value} / 点位：${pointMarkerStyleText.value} / 聚合：${markerClusterStatusText.value} / 连线：${markerLabelLineStatusText.value} / 显示：${printMapElementText.value}`
+  return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapQualityText.value} / ${printMapScaleText.value} / ${printMapRangeText.value} / 点位：${pointMarkerStyleText.value} / 聚合：${markerClusterStatusText.value} / 连线：${markerLabelLineStatusText.value} / 标签避让：${markerLabelAvoidanceStatusText.value} / 显示：${printMapElementText.value}`
 })
 
 const printPhotoOptionText = computed(() => {
@@ -1428,9 +1495,16 @@ function markerLabelLineWidthPx() {
   return markerLabelLineWidthOptions.some((option) => option.value === value) ? value : 1.5
 }
 
-function markerLabelConnectorStartOffset() {
+function markerLabelFeaturePosition(feature = null) {
+  const value = feature?.get?.('marker_label_avoidance_position')
+  return markerLabelPositionOptions.some((option) => option.value === value)
+    ? value
+    : markerLabelOptions.value.position
+}
+
+function markerLabelConnectorStartOffset(feature = null) {
   const markerShape = pointMarkerStyle.value === 'dot' ? 'dot' : 'pin'
-  const position = markerLabelOptions.value.position
+  const position = markerLabelFeaturePosition(feature)
 
   if (markerShape === 'dot') {
     return { x: 0, y: 0 }
@@ -1448,11 +1522,11 @@ function markerLabelConnectorStartOffset() {
   }
 }
 
-function markerLabelOffset() {
+function baseMarkerLabelOffset(position = markerLabelOptions.value.position) {
   const lineLength = markerLabelLineLengthPx()
 
   if (pointMarkerStyle.value === 'dot') {
-    switch (markerLabelOptions.value.position) {
+    switch (position) {
       case 'left':
         return { offsetX: -(lineLength + 12), offsetY: 0, textAlign: 'right' }
       case 'top':
@@ -1465,7 +1539,7 @@ function markerLabelOffset() {
     }
   }
 
-  switch (markerLabelOptions.value.position) {
+  switch (position) {
     case 'left':
       return { offsetX: -(lineLength + 18), offsetY: -34, textAlign: 'right' }
     case 'top':
@@ -1476,6 +1550,23 @@ function markerLabelOffset() {
     default:
       return { offsetX: lineLength + 18, offsetY: -34, textAlign: 'left' }
   }
+}
+
+function markerLabelOffset(feature = null) {
+  const avoidedOffset = feature?.get?.('marker_label_avoidance_offset')
+  if (
+    avoidedOffset &&
+    Number.isFinite(Number(avoidedOffset.offsetX)) &&
+    Number.isFinite(Number(avoidedOffset.offsetY))
+  ) {
+    return {
+      offsetX: Number(avoidedOffset.offsetX),
+      offsetY: Number(avoidedOffset.offsetY),
+      textAlign: avoidedOffset.textAlign || 'center',
+    }
+  }
+
+  return baseMarkerLabelOffset(markerLabelOptions.value.position)
 }
 
 function truncateMarkerLabel(text) {
@@ -1725,10 +1816,11 @@ function markerExternalLabel(feature, clusteredFeatures, count) {
   return markerLabelForSingleAsset(asset, sourceFeature, count)
 }
 
-function markerLabelStyle(text, selected = false, current = false) {
+function markerLabelStyle(text, selected = false, current = false, feature = null) {
   const labelText = String(text || '').trim()
   const size = markerLabelTextSize()
-  const offset = markerLabelOffset()
+  const offset = markerLabelOffset(feature)
+  const offsetKey = `${Math.round(offset.offsetX * 10) / 10}:${Math.round(offset.offsetY * 10) / 10}:${offset.textAlign || 'center'}`
   const withBackground = markerLabelOptions.value.background
   const key = [
     'label',
@@ -1738,6 +1830,7 @@ function markerLabelStyle(text, selected = false, current = false) {
     markerLabelOptions.value.size,
     pointMarkerStyle.value,
     markerLabelLineLengthPx(),
+    offsetKey,
     withBackground ? 'bg' : 'plain',
     labelText,
   ].join(':')
@@ -1801,10 +1894,10 @@ function markerScreenOffsetToCoordinate(anchor, offset, resolution) {
   ]
 }
 
-function markerLabelConnectorScreenPath(start, end) {
+function markerLabelConnectorScreenPath(start, end, position = markerLabelOptions.value.position) {
   const shape = markerLabelLineOptions.value.shape
   if (shape === 'polyline') {
-    if (markerLabelOptions.value.position === 'left' || markerLabelOptions.value.position === 'right') {
+    if (position === 'left' || position === 'right') {
       return [start, { x: end.x, y: start.y }, end]
     }
     return [start, { x: start.x, y: end.y }, end]
@@ -1816,7 +1909,7 @@ function markerLabelConnectorScreenPath(start, end) {
     const dy = end.y - start.y
     const distance = Math.hypot(dx, dy) || 1
     const curveOffset = Math.min(16, Math.max(6, distance * 0.18))
-    const direction = markerLabelOptions.value.position === 'left' || markerLabelOptions.value.position === 'bottom' ? -1 : 1
+    const direction = position === 'left' || position === 'bottom' ? -1 : 1
     const control = {
       x: mid.x + (-dy / distance) * curveOffset * direction,
       y: mid.y + (dx / distance) * curveOffset * direction,
@@ -1850,10 +1943,11 @@ function markerLabelConnectorStyle(feature, resolution = 1, selected = false, cu
   const safeResolution = Number.isFinite(Number(resolution)) && Number(resolution) > 0
     ? Number(resolution)
     : mapInstance?.getView?.()?.getResolution?.() || 1
-  const labelOffset = markerLabelOffset()
-  const start = markerLabelConnectorStartOffset()
+  const labelOffset = markerLabelOffset(feature)
+  const position = markerLabelFeaturePosition(feature)
+  const start = markerLabelConnectorStartOffset(feature)
   const end = { x: labelOffset.offsetX, y: labelOffset.offsetY }
-  const coordinates = markerLabelConnectorScreenPath(start, end)
+  const coordinates = markerLabelConnectorScreenPath(start, end, position)
     .map((offset) => markerScreenOffsetToCoordinate(anchor, offset, safeResolution))
 
   if (coordinates.length < 2) {
@@ -1935,7 +2029,7 @@ function markerStyleForCount(count, selected = false, kind = 'cluster', current 
   if (connectorStyle) {
     styles.push(connectorStyle)
   }
-  styles.push(pinStyle, markerLabelStyle(externalLabel, selected, current))
+  styles.push(pinStyle, markerLabelStyle(externalLabel, selected, current, feature))
   return styles
 }
 
@@ -2004,6 +2098,253 @@ function markerStyleFunction(feature, resolution) {
 
   const singleLabel = singleMarkerLabelFromCluster(clusteredFeatures, feature)
   return markerStyleForCount(singleLabel, selected, 'single', current, externalLabel, feature, resolution)
+}
+
+function markerLabelAvoidanceSpacingPx() {
+  const value = Number(markerLabelAvoidanceOptions.value.spacingPx)
+  return markerLabelAvoidanceSpacingOptions.some((option) => option.value === value) ? value : 12
+}
+
+function markerLabelAvoidanceMaxOffsetPx() {
+  const value = Number(markerLabelAvoidanceOptions.value.maxOffsetPx)
+  return markerLabelAvoidanceMaxOffsetOptions.some((option) => option.value === value) ? value : 120
+}
+
+function markerLabelAvoidanceStrengthFactor() {
+  switch (markerLabelAvoidanceOptions.value.strength) {
+    case 'compact':
+      return 0.78
+    case 'loose':
+      return 1.5
+    case 'standard':
+    default:
+      return 1
+  }
+}
+
+function markerLabelMeasureText(text) {
+  const size = markerLabelTextSize()
+  const lines = String(text || '').split('\n').filter((line) => line.trim())
+  const normalizedLines = lines.length > 0 ? lines : ['']
+  const maxChars = normalizedLines.reduce((max, line) => Math.max(max, Array.from(line).length), 0)
+  return {
+    width: Math.max(24, maxChars * size * 0.64 + (markerLabelOptions.value.background ? 16 : 6)),
+    height: Math.max(size + 4, normalizedLines.length * size * 1.28 + (markerLabelOptions.value.background ? 8 : 2)),
+  }
+}
+
+function markerLabelBoxForOffset(item, offset) {
+  const align = offset.textAlign || 'center'
+  let x = item.anchorPixel[0] + offset.offsetX
+  const y = item.anchorPixel[1] + offset.offsetY - item.height / 2
+
+  if (align === 'right') {
+    x -= item.width
+  } else if (align === 'center') {
+    x -= item.width / 2
+  }
+
+  return {
+    x,
+    y,
+    width: item.width,
+    height: item.height,
+  }
+}
+
+function markerLabelBoxesOverlap(first, second, spacing = 0) {
+  return !(
+    first.x + first.width + spacing <= second.x ||
+    second.x + second.width + spacing <= first.x ||
+    first.y + first.height + spacing <= second.y ||
+    second.y + second.height + spacing <= first.y
+  )
+}
+
+function markerLabelSideForAuto(item, index, mapWidth, total) {
+  if (total > 10) {
+    return index % 2 === 0 ? 'right' : 'left'
+  }
+
+  const rightOffset = baseMarkerLabelOffset('right')
+  const rightBox = markerLabelBoxForOffset(item, rightOffset)
+  if (rightBox.x + rightBox.width > mapWidth - 10) {
+    return 'left'
+  }
+
+  return 'right'
+}
+
+function markerLabelSideOffset(side) {
+  return baseMarkerLabelOffset(side)
+}
+
+function applyMarkerLabelAvoidanceOffset(item, offset, position) {
+  item.feature.set('marker_label_avoidance_offset', offset, true)
+  item.feature.set('marker_label_avoidance_position', position, true)
+  item.box = markerLabelBoxForOffset(item, offset)
+}
+
+function stackMarkerLabelItems(items, side, spacing, maxOffset) {
+  const baseOffset = markerLabelSideOffset(side)
+  const sortedItems = [...items].sort((left, right) => {
+    const leftBox = markerLabelBoxForOffset(left, baseOffset)
+    const rightBox = markerLabelBoxForOffset(right, baseOffset)
+    return leftBox.y - rightBox.y || left.anchorPixel[0] - right.anchorPixel[0]
+  })
+  let previousBottom = -Infinity
+
+  for (const item of sortedItems) {
+    const baseBox = markerLabelBoxForOffset(item, baseOffset)
+    const targetY = Math.max(baseBox.y, previousBottom + spacing)
+    const deltaY = Math.max(-maxOffset, Math.min(maxOffset, targetY - baseBox.y))
+    const offset = {
+      ...baseOffset,
+      offsetY: baseOffset.offsetY + deltaY,
+    }
+    applyMarkerLabelAvoidanceOffset(item, offset, side)
+    previousBottom = item.box.y + item.box.height
+  }
+}
+
+function markerLabelSurroundCandidates(maxOffset) {
+  const lineLength = markerLabelLineLengthPx()
+  const diagonal = Math.min(Math.max(lineLength + 22, 28), Math.max(maxOffset, 40))
+  return [
+    { position: 'right', offset: baseMarkerLabelOffset('right') },
+    { position: 'left', offset: baseMarkerLabelOffset('left') },
+    { position: 'top', offset: baseMarkerLabelOffset('top') },
+    { position: 'bottom', offset: baseMarkerLabelOffset('bottom') },
+    { position: 'right', offset: { offsetX: diagonal, offsetY: -diagonal, textAlign: 'left' } },
+    { position: 'right', offset: { offsetX: diagonal, offsetY: diagonal, textAlign: 'left' } },
+    { position: 'left', offset: { offsetX: -diagonal, offsetY: -diagonal, textAlign: 'right' } },
+    { position: 'left', offset: { offsetX: -diagonal, offsetY: diagonal, textAlign: 'right' } },
+  ]
+}
+
+function applySurroundMarkerLabelAvoidance(items, spacing, maxOffset) {
+  const placedBoxes = []
+  const candidates = markerLabelSurroundCandidates(maxOffset)
+  const sortedItems = [...items].sort((left, right) => left.anchorPixel[1] - right.anchorPixel[1] || left.anchorPixel[0] - right.anchorPixel[0])
+
+  sortedItems.forEach((item, index) => {
+    let selectedCandidate = null
+
+    for (const candidate of candidates) {
+      const box = markerLabelBoxForOffset(item, candidate.offset)
+      if (!placedBoxes.some((placedBox) => markerLabelBoxesOverlap(box, placedBox, spacing))) {
+        selectedCandidate = candidate
+        break
+      }
+    }
+
+    if (!selectedCandidate) {
+      const fallback = baseMarkerLabelOffset(index % 2 === 0 ? 'right' : 'left')
+      const direction = index % 4 < 2 ? 1 : -1
+      selectedCandidate = {
+        position: fallback.offsetX < 0 ? 'left' : 'right',
+        offset: {
+          ...fallback,
+          offsetY: fallback.offsetY + direction * Math.min(maxOffset, spacing * (index + 1)),
+        },
+      }
+    }
+
+    applyMarkerLabelAvoidanceOffset(item, selectedCandidate.offset, selectedCandidate.position)
+    placedBoxes.push(item.box)
+  })
+}
+
+function applyMarkerLabelAvoidance(items, mapSize = [0, 0]) {
+  if (!markerLabelAvoidanceOptions.value.enabled || items.length <= 1) {
+    return
+  }
+
+  const strengthFactor = markerLabelAvoidanceStrengthFactor()
+  const spacing = Math.max(4, markerLabelAvoidanceSpacingPx() * strengthFactor)
+  const maxOffset = Math.max(24, markerLabelAvoidanceMaxOffsetPx() * (markerLabelAvoidanceOptions.value.strength === 'compact' ? 0.85 : 1))
+  const mode = markerLabelAvoidanceOptions.value.mode
+  const mapWidth = Number(mapSize?.[0]) || 0
+
+  if (mode === 'surround') {
+    applySurroundMarkerLabelAvoidance(items, spacing, maxOffset)
+    return
+  }
+
+  const sortedItems = [...items].sort((left, right) => left.anchorPixel[1] - right.anchorPixel[1] || left.anchorPixel[0] - right.anchorPixel[0])
+  const sideGroups = {
+    left: [],
+    right: [],
+  }
+
+  sortedItems.forEach((item, index) => {
+    let side = mode
+    if (mode === 'auto') {
+      side = markerLabelSideForAuto(item, index, mapWidth, sortedItems.length)
+    } else if (mode === 'split') {
+      side = index % 2 === 0 ? 'right' : 'left'
+    }
+
+    sideGroups[side === 'left' ? 'left' : 'right'].push(item)
+  })
+
+  stackMarkerLabelItems(sideGroups.right, 'right', spacing, maxOffset)
+  stackMarkerLabelItems(sideGroups.left, 'left', spacing, maxOffset)
+}
+
+function refreshMarkerLabelAvoidanceLayout() {
+  if (!mapInstance || !mapMarkerSource) {
+    refreshMarkerStyles()
+    return
+  }
+
+  const features = mapMarkerSource.getFeatures()
+  features.forEach((feature) => {
+    feature.unset('marker_label_avoidance_offset', true)
+    feature.unset('marker_label_avoidance_position', true)
+  })
+
+  if (!markerLabelIsEnabled() || !markerLabelAvoidanceOptions.value.enabled) {
+    refreshMarkerStyles()
+    return
+  }
+
+  const mapSize = mapInstance.getSize?.() || [0, 0]
+  const items = []
+
+  for (const feature of features) {
+    const geometry = feature.getGeometry?.()
+    const coordinate = geometry?.getCoordinates?.()
+    if (!Array.isArray(coordinate) || coordinate.length < 2) {
+      continue
+    }
+
+    const clusteredFeatures = feature.get('features')
+    const assets = clusteredFeatureAssets(feature)
+    const count = assets.length || (Array.isArray(clusteredFeatures) ? clusteredFeatures.length : Number(feature.get('point_count') || 1))
+    const labelText = markerExternalLabel(feature, clusteredFeatures, count)
+    if (!labelText) {
+      continue
+    }
+
+    const anchorPixel = mapInstance.getPixelFromCoordinate(coordinate)
+    if (!Array.isArray(anchorPixel) || anchorPixel.length < 2) {
+      continue
+    }
+
+    const size = markerLabelMeasureText(labelText)
+    items.push({
+      feature,
+      labelText,
+      anchorPixel,
+      width: size.width,
+      height: size.height,
+      box: null,
+    })
+  }
+
+  applyMarkerLabelAvoidance(items, mapSize)
+  refreshMarkerStyles()
 }
 
 function parseCoordinate(value) {
@@ -2383,6 +2724,7 @@ function setupMapClickHandler() {
 
   mapInstance.on('moveend', () => {
     updateVisibleClusterStats()
+    refreshMarkerLabelAvoidanceLayout()
   })
 }
 
@@ -2430,6 +2772,8 @@ function updateMapMarkers(shouldFit = false) {
   if (mapClusterSource) {
     mapClusterSource.refresh()
   }
+
+  refreshMarkerLabelAvoidanceLayout()
 
   if (shouldFit && coordinates.length > 0) {
     if (coordinates.length === 1) {
@@ -3616,6 +3960,7 @@ async function captureCurrentMapImageLegacy() {
     throw new Error('地图尚未初始化。')
   }
 
+  refreshMarkerLabelAvoidanceLayout()
   mapInstance.renderSync()
   await waitForMs(180)
 
@@ -3720,6 +4065,7 @@ async function captureCurrentMapImage() {
     throw new Error('地图尚未初始化。')
   }
 
+  refreshMarkerLabelAvoidanceLayout()
   mapInstance.renderSync()
   await waitForMs(180)
 
@@ -6968,13 +7314,19 @@ function refreshMarkerStyles() {
 watch(markerLabelOptions, () => {
   saveMarkerLabelOptions()
   markerCountStyleCache.clear()
-  refreshMarkerStyles()
+  refreshMarkerLabelAvoidanceLayout()
 }, { deep: true })
 
 watch(markerLabelLineOptions, () => {
   saveMarkerLabelLineOptions()
   markerCountStyleCache.clear()
-  refreshMarkerStyles()
+  refreshMarkerLabelAvoidanceLayout()
+}, { deep: true })
+
+watch(markerLabelAvoidanceOptions, () => {
+  saveMarkerLabelAvoidanceOptions()
+  markerCountStyleCache.clear()
+  refreshMarkerLabelAvoidanceLayout()
 }, { deep: true })
 
 watch(markerClusterOptions, () => {
@@ -6992,7 +7344,7 @@ watch(pointMarkerStyle, (value) => {
 
   savePointMarkerStyle()
   markerCountStyleCache.clear()
-  refreshMarkerStyles()
+  refreshMarkerLabelAvoidanceLayout()
   if (manualGpsLayer) {
     manualGpsLayer.changed()
   }
@@ -9767,6 +10119,65 @@ onBeforeUnmount(() => {
                     </select>
                   </label>
                   <p class="panel-muted">当前连线：{{ markerLabelLineStatusText }}</p>
+                </section>
+                <section class="map-marker-avoidance-settings" aria-label="点位标签自动避让设置">
+                  <div class="map-marker-label-heading">
+                    <strong>标签自动避让</strong>
+                    <span>点位密集时自动错开文字标签，减少重叠。</span>
+                  </div>
+                  <label class="map-marker-label-toggle">
+                    <input v-model="markerLabelAvoidanceOptions.enabled" type="checkbox" />
+                    <span>开启标签自动避让</span>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>避让模式</span>
+                    <select v-model="markerLabelAvoidanceOptions.mode" :disabled="!markerLabelAvoidanceOptions.enabled">
+                      <option
+                        v-for="option in markerLabelAvoidanceModeOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>避让强度</span>
+                    <select v-model="markerLabelAvoidanceOptions.strength" :disabled="!markerLabelAvoidanceOptions.enabled">
+                      <option
+                        v-for="option in markerLabelAvoidanceStrengthOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>标签间距</span>
+                    <select v-model.number="markerLabelAvoidanceOptions.spacingPx" :disabled="!markerLabelAvoidanceOptions.enabled">
+                      <option
+                        v-for="option in markerLabelAvoidanceSpacingOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>最大偏移</span>
+                    <select v-model.number="markerLabelAvoidanceOptions.maxOffsetPx" :disabled="!markerLabelAvoidanceOptions.enabled">
+                      <option
+                        v-for="option in markerLabelAvoidanceMaxOffsetOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <p class="panel-muted">当前避让：{{ markerLabelAvoidanceStatusText }}</p>
                 </section>
                 <section class="map-marker-style-settings" aria-label="点位样式设置">
                   <div class="map-marker-label-heading">
