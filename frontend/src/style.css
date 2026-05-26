@@ -2445,6 +2445,7 @@ select:focus {
 .map-marker-cluster-settings,
 .map-marker-line-settings,
 .map-marker-avoidance-settings,
+.map-marker-manual-settings,
 .map-marker-style-settings {
   margin-top: 14px;
   padding: 12px;
@@ -2456,6 +2457,7 @@ select:focus {
 .map-marker-cluster-settings,
 .map-marker-line-settings,
 .map-marker-avoidance-settings,
+.map-marker-manual-settings,
 .map-marker-style-settings {
   margin-bottom: 12px;
 }
@@ -2522,6 +2524,19 @@ select:focus {
   outline: 2px solid rgba(96, 165, 250, 0.28);
   border-color: #93c5fd;
   background: #ffffff;
+}
+
+.map-marker-manual-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.map-marker-manual-actions button {
+  width: 100%;
+  min-height: 30px;
+  justify-content: center;
 }
 
 .legend-list p {

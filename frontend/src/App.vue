@@ -140,6 +140,9 @@ const assetOperationRecords = ref([])
 const assetOperationLogOpen = ref(false)
 const assetOperationClearDialogOpen = ref(false)
 let previewWheelLastAt = 0
+let markerLabelDragState = null
+let markerLabelSuppressNextClick = false
+let markerLabelViewportDblClickHandler = null
 
 const manualGpsAsset = ref(null)
 const manualGpsDraft = ref(null)
@@ -230,6 +233,9 @@ const MARKER_LABEL_AVOIDANCE_STORAGE_KEYS = {
   spacingPx: 'photoMap.markerLabelAvoidance.spacingPx',
   maxOffsetPx: 'photoMap.markerLabelAvoidance.maxOffsetPx',
 }
+
+const MARKER_LABEL_MANUAL_ENABLED_STORAGE_KEY = 'photoMap.markerLabelManual.enabled'
+const MARKER_LABEL_MANUAL_OFFSETS_STORAGE_KEY = 'photoMapLabelManualOffsets'
 
 const POINT_MARKER_STYLE_STORAGE_KEY = 'photo-map-point-marker-style'
 
@@ -408,6 +414,50 @@ function saveMarkerLabelAvoidanceOptions() {
   }
 }
 
+function loadMarkerLabelManualOffsets() {
+  try {
+    const raw = window.localStorage.getItem(MARKER_LABEL_MANUAL_OFFSETS_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : {}
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {}
+    }
+
+    const normalized = {}
+    Object.entries(parsed).forEach(([key, value]) => {
+      const dx = Number(value?.dx)
+      const dy = Number(value?.dy)
+      if (!key || !Number.isFinite(dx) || !Number.isFinite(dy)) {
+        return
+      }
+
+      normalized[key] = {
+        dx,
+        dy,
+        updatedAt: typeof value?.updatedAt === 'string' ? value.updatedAt : new Date().toISOString(),
+      }
+    })
+    return normalized
+  } catch {
+    return {}
+  }
+}
+
+function saveMarkerLabelManualOptions() {
+  try {
+    window.localStorage.setItem(MARKER_LABEL_MANUAL_ENABLED_STORAGE_KEY, String(markerLabelManualOptions.value.enabled))
+  } catch {
+    // Manual label dragging is a local preference; ignore storage failures.
+  }
+}
+
+function saveMarkerLabelManualOffsets() {
+  try {
+    window.localStorage.setItem(MARKER_LABEL_MANUAL_OFFSETS_STORAGE_KEY, JSON.stringify(markerLabelManualOffsets.value || {}))
+  } catch {
+    // Manual label offsets are browser-only view state; ignore storage failures.
+  }
+}
+
 function savePointMarkerStyle() {
   try {
     window.localStorage.setItem(POINT_MARKER_STYLE_STORAGE_KEY, pointMarkerStyle.value)
@@ -445,6 +495,12 @@ const markerLabelAvoidanceOptions = ref({
   maxOffsetPx: storedNumberOptionValue(MARKER_LABEL_AVOIDANCE_STORAGE_KEYS.maxOffsetPx, markerLabelAvoidanceMaxOffsetOptions, 120),
 })
 
+const markerLabelManualOptions = ref({
+  enabled: storedBooleanValue(MARKER_LABEL_MANUAL_ENABLED_STORAGE_KEY, true),
+})
+
+const markerLabelManualOffsets = ref(loadMarkerLabelManualOffsets())
+
 const pointMarkerStyle = ref(storedOptionValue(POINT_MARKER_STYLE_STORAGE_KEY, pointMarkerStyleOptions, 'pin'))
 
 const markerClusterStatusText = computed(() => {
@@ -473,6 +529,12 @@ const markerLabelAvoidanceStatusText = computed(() => {
   const modeText = markerLabelAvoidanceModeOptions.find((option) => option.value === markerLabelAvoidanceOptions.value.mode)?.label || '自动'
   const strengthText = markerLabelAvoidanceStrengthOptions.find((option) => option.value === markerLabelAvoidanceOptions.value.strength)?.label || '标准'
   return `开启 / ${modeText} / ${strengthText} / ${markerLabelAvoidanceOptions.value.spacingPx}px / 最大${markerLabelAvoidanceOptions.value.maxOffsetPx}px`
+})
+
+const markerLabelManualCount = computed(() => Object.keys(markerLabelManualOffsets.value || {}).length)
+
+const markerLabelManualStatusText = computed(() => {
+  return `当前手动调整：${markerLabelManualCount.value} 个标签。`
 })
 
 const printMapScaleOptions = [
@@ -1469,6 +1531,71 @@ function paddedMarkerNumber(value) {
   return String(Math.max(0, Math.trunc(numeric))).padStart(3, '0')
 }
 
+function markerLabelAssetKey(asset) {
+  const id = asset?.id ?? asset?.asset_id
+  if (id !== undefined && id !== null && id !== '') {
+    return String(id)
+  }
+
+  const filename = assetFilename(asset)
+  const coordinate = mapCoordinateKey(asset)
+  return [filename, coordinate, asset?.created_at || asset?.createdAt || ''].filter(Boolean).join('@')
+}
+
+function markerLabelKeyForAssets(assetList = []) {
+  const keys = (assetList || [])
+    .map((asset) => markerLabelAssetKey(asset))
+    .filter(Boolean)
+    .sort((left, right) => left.localeCompare(right, 'zh-CN', {
+      numeric: true,
+      sensitivity: 'base',
+    }))
+
+  if (keys.length === 0) {
+    return ''
+  }
+
+  return keys.length === 1 ? `asset:${keys[0]}` : `cluster:${keys.join('|')}`
+}
+
+function markerLabelManualOffsetForKey(labelKey) {
+  if (!labelKey) {
+    return null
+  }
+
+  const value = markerLabelManualOffsets.value?.[labelKey]
+  const dx = Number(value?.dx)
+  const dy = Number(value?.dy)
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return null
+  }
+
+  return {
+    dx,
+    dy,
+  }
+}
+
+function markerLabelAlignForOffset(offset) {
+  const dx = Number(offset?.offsetX ?? offset?.dx ?? 0)
+  if (dx < -6) {
+    return 'right'
+  }
+  if (dx > 6) {
+    return 'left'
+  }
+  return 'center'
+}
+
+function markerLabelPositionForOffset(offset) {
+  const dx = Number(offset?.offsetX ?? offset?.dx ?? 0)
+  const dy = Number(offset?.offsetY ?? offset?.dy ?? 0)
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx < 0 ? 'left' : 'right'
+  }
+  return dy < 0 ? 'top' : 'bottom'
+}
+
 function markerLabelIsEnabled() {
   return markerLabelOptions.value.enabled && markerLabelOptions.value.mode !== 'none'
 }
@@ -1822,10 +1949,12 @@ function markerLabelStyle(text, selected = false, current = false, feature = nul
   const offset = markerLabelOffset(feature)
   const offsetKey = `${Math.round(offset.offsetX * 10) / 10}:${Math.round(offset.offsetY * 10) / 10}:${offset.textAlign || 'center'}`
   const withBackground = markerLabelOptions.value.background
+  const dragging = Boolean(feature?.get?.('marker_label_dragging'))
   const key = [
     'label',
     selected ? 'selected' : 'normal',
     current ? 'current' : 'other',
+    dragging ? 'dragging' : 'rest',
     markerLabelOptions.value.position,
     markerLabelOptions.value.size,
     pointMarkerStyle.value,
@@ -1845,10 +1974,10 @@ function markerLabelStyle(text, selected = false, current = false, feature = nul
           ? undefined
           : new Stroke({ color: '#ffffff', width: 4 }),
         backgroundFill: withBackground
-          ? new Fill({ color: selected ? 'rgba(255, 247, 237, 0.94)' : current ? 'rgba(254, 242, 242, 0.94)' : 'rgba(255, 255, 255, 0.92)' })
+          ? new Fill({ color: dragging ? 'rgba(255, 251, 235, 0.98)' : selected ? 'rgba(255, 247, 237, 0.94)' : current ? 'rgba(254, 242, 242, 0.94)' : 'rgba(255, 255, 255, 0.92)' })
           : undefined,
         backgroundStroke: withBackground
-          ? new Stroke({ color: selected ? '#fed7aa' : current ? '#fecaca' : '#dbe3ef', width: 1 })
+          ? new Stroke({ color: dragging ? '#fbbf24' : selected ? '#fed7aa' : current ? '#fecaca' : '#dbe3ef', width: dragging ? 1.5 : 1 })
           : undefined,
         padding: withBackground ? [3, 7, 3, 7] : [0, 0, 0, 0],
         offsetX: offset.offsetX,
@@ -2152,6 +2281,33 @@ function markerLabelBoxForOffset(item, offset) {
   }
 }
 
+function clampMarkerLabelOffsetToMap(item, offset) {
+  const mapWidth = Number(item?.mapSize?.[0])
+  const mapHeight = Number(item?.mapSize?.[1])
+  if (!Number.isFinite(mapWidth) || !Number.isFinite(mapHeight) || mapWidth <= 0 || mapHeight <= 0) {
+    return offset
+  }
+
+  const margin = 6
+  const clamped = { ...offset }
+  let box = markerLabelBoxForOffset(item, clamped)
+
+  if (box.x < margin) {
+    clamped.offsetX += margin - box.x
+  } else if (box.x + box.width > mapWidth - margin) {
+    clamped.offsetX -= box.x + box.width - (mapWidth - margin)
+  }
+
+  box = markerLabelBoxForOffset(item, clamped)
+  if (box.y < margin) {
+    clamped.offsetY += margin - box.y
+  } else if (box.y + box.height > mapHeight - margin) {
+    clamped.offsetY -= box.y + box.height - (mapHeight - margin)
+  }
+
+  return clamped
+}
+
 function markerLabelBoxesOverlap(first, second, spacing = 0) {
   return !(
     first.x + first.width + spacing <= second.x ||
@@ -2180,9 +2336,10 @@ function markerLabelSideOffset(side) {
 }
 
 function applyMarkerLabelAvoidanceOffset(item, offset, position) {
-  item.feature.set('marker_label_avoidance_offset', offset, true)
+  const clampedOffset = clampMarkerLabelOffsetToMap(item, offset)
+  item.feature.set('marker_label_avoidance_offset', clampedOffset, true)
   item.feature.set('marker_label_avoidance_position', position, true)
-  item.box = markerLabelBoxForOffset(item, offset)
+  item.box = markerLabelBoxForOffset(item, clampedOffset)
 }
 
 function stackMarkerLabelItems(items, side, spacing, maxOffset) {
@@ -2292,6 +2449,24 @@ function applyMarkerLabelAvoidance(items, mapSize = [0, 0]) {
   stackMarkerLabelItems(sideGroups.left, 'left', spacing, maxOffset)
 }
 
+function applyMarkerLabelManualOffsets(items = []) {
+  for (const item of items) {
+    const labelKey = item.feature?.get?.('marker_label_key')
+    const manualOffset = markerLabelManualOffsetForKey(labelKey)
+    if (!manualOffset) {
+      continue
+    }
+
+    const offset = {
+      offsetX: manualOffset.dx,
+      offsetY: manualOffset.dy,
+      textAlign: markerLabelAlignForOffset(manualOffset),
+    }
+    applyMarkerLabelAvoidanceOffset(item, offset, markerLabelPositionForOffset(manualOffset))
+    item.feature.set('marker_label_manual_offset', true, true)
+  }
+}
+
 function refreshMarkerLabelAvoidanceLayout() {
   if (!mapInstance || !mapMarkerSource) {
     refreshMarkerStyles()
@@ -2302,9 +2477,10 @@ function refreshMarkerLabelAvoidanceLayout() {
   features.forEach((feature) => {
     feature.unset('marker_label_avoidance_offset', true)
     feature.unset('marker_label_avoidance_position', true)
+    feature.unset('marker_label_manual_offset', true)
   })
 
-  if (!markerLabelIsEnabled() || !markerLabelAvoidanceOptions.value.enabled) {
+  if (!markerLabelIsEnabled()) {
     refreshMarkerStyles()
     return
   }
@@ -2337,14 +2513,405 @@ function refreshMarkerLabelAvoidanceLayout() {
       feature,
       labelText,
       anchorPixel,
+      mapSize,
       width: size.width,
       height: size.height,
       box: null,
     })
   }
 
-  applyMarkerLabelAvoidance(items, mapSize)
+  if (markerLabelAvoidanceOptions.value.enabled) {
+    applyMarkerLabelAvoidance(items, mapSize)
+  }
+  applyMarkerLabelManualOffsets(items)
   refreshMarkerStyles()
+}
+
+function markerLabelHitBoxForFeature(feature) {
+  if (!mapInstance || !markerLabelIsEnabled() || !feature) {
+    return null
+  }
+
+  const geometry = feature.getGeometry?.()
+  const coordinate = geometry?.getCoordinates?.()
+  if (!Array.isArray(coordinate) || coordinate.length < 2) {
+    return null
+  }
+
+  const clusteredFeatures = feature.get('features')
+  const assets = clusteredFeatureAssets(feature)
+  const count = assets.length || (Array.isArray(clusteredFeatures) ? clusteredFeatures.length : Number(feature.get('point_count') || 1))
+  const labelText = markerExternalLabel(feature, clusteredFeatures, count)
+  if (!String(labelText || '').trim()) {
+    return null
+  }
+
+  const anchorPixel = mapInstance.getPixelFromCoordinate(coordinate)
+  if (!Array.isArray(anchorPixel) || anchorPixel.length < 2) {
+    return null
+  }
+
+  const size = markerLabelMeasureText(labelText)
+  const item = {
+    feature,
+    labelText,
+    anchorPixel,
+    mapSize: mapInstance.getSize?.() || [0, 0],
+    width: size.width,
+    height: size.height,
+  }
+  const offset = markerLabelOffset(feature)
+
+  return {
+    feature,
+    labelKey: feature.get('marker_label_key'),
+    labelText,
+    anchorPixel,
+    offset,
+    box: markerLabelBoxForOffset(item, offset),
+  }
+}
+
+function markerLabelHitAtPixel(pixel) {
+  if (!mapMarkerSource || !Array.isArray(pixel) || pixel.length < 2) {
+    return null
+  }
+
+  const features = mapMarkerSource.getFeatures()
+  for (let index = features.length - 1; index >= 0; index -= 1) {
+    const hit = markerLabelHitBoxForFeature(features[index])
+    if (!hit?.labelKey || !hit.box) {
+      continue
+    }
+
+    const padding = 7
+    if (
+      pixel[0] >= hit.box.x - padding &&
+      pixel[0] <= hit.box.x + hit.box.width + padding &&
+      pixel[1] >= hit.box.y - padding &&
+      pixel[1] <= hit.box.y + hit.box.height + padding
+    ) {
+      return hit
+    }
+  }
+
+  return null
+}
+
+function eventPixelFromBrowserEvent(event) {
+  if (!mapInstance || !event) {
+    return null
+  }
+
+  try {
+    if (typeof mapInstance.getEventPixel === 'function') {
+      const pixel = mapInstance.getEventPixel(event)
+      if (Array.isArray(pixel)) {
+        return pixel
+      }
+    }
+  } catch {
+    // Fall through to viewport math.
+  }
+
+  const viewport = mapInstance.getViewport?.()
+  const rect = viewport?.getBoundingClientRect?.()
+  if (!rect) {
+    return null
+  }
+
+  return [event.clientX - rect.left, event.clientY - rect.top]
+}
+
+function applyManualLabelDragOffset(feature, offset) {
+  if (!feature || !offset) {
+    return
+  }
+
+  const normalizedOffset = {
+    offsetX: Number(offset.offsetX) || 0,
+    offsetY: Number(offset.offsetY) || 0,
+    textAlign: markerLabelAlignForOffset(offset),
+  }
+  feature.set('marker_label_avoidance_offset', normalizedOffset, true)
+  feature.set('marker_label_avoidance_position', markerLabelPositionForOffset(normalizedOffset), true)
+  feature.set('marker_label_manual_offset', true, true)
+  feature.changed()
+}
+
+function suspendMapDragPanForLabelDrag() {
+  const suspended = []
+  try {
+    mapInstance?.getInteractions?.()?.forEach((interaction) => {
+      const name = interaction?.constructor?.name || ''
+      if (name === 'DragPan' && interaction.getActive?.()) {
+        suspended.push(interaction)
+        interaction.setActive(false)
+      }
+    })
+  } catch {
+    // If interaction inspection fails, pointer event prevention still protects the drag.
+  }
+  return suspended
+}
+
+function restoreMapDragPanForLabelDrag(interactions = []) {
+  interactions.forEach((interaction) => {
+    try {
+      interaction?.setActive?.(true)
+    } catch {
+      // Ignore stale OpenLayers interactions.
+    }
+  })
+}
+
+function setMarkerLabelManualOffset(labelKey, offset) {
+  if (!labelKey || !offset) {
+    return
+  }
+
+  const nextOffsets = {
+    ...(markerLabelManualOffsets.value || {}),
+    [labelKey]: {
+      dx: Math.round((Number(offset.offsetX) || 0) * 10) / 10,
+      dy: Math.round((Number(offset.offsetY) || 0) * 10) / 10,
+      updatedAt: new Date().toISOString(),
+    },
+  }
+  markerLabelManualOffsets.value = nextOffsets
+  saveMarkerLabelManualOffsets()
+}
+
+function clearMarkerLabelManualOffset(labelKey, { refresh = true } = {}) {
+  if (!labelKey || !markerLabelManualOffsets.value?.[labelKey]) {
+    return
+  }
+
+  const nextOffsets = { ...(markerLabelManualOffsets.value || {}) }
+  delete nextOffsets[labelKey]
+  markerLabelManualOffsets.value = nextOffsets
+  saveMarkerLabelManualOffsets()
+  if (refresh) {
+    markerCountStyleCache.clear()
+    refreshMarkerLabelAvoidanceLayout()
+  }
+}
+
+function currentVisibleMarkerLabelKeys() {
+  if (!mapMarkerSource) {
+    return []
+  }
+
+  return mapMarkerSource.getFeatures()
+    .map((feature) => feature.get('marker_label_key'))
+    .filter(Boolean)
+}
+
+function clearVisibleMarkerLabelManualOffsets() {
+  const visibleKeys = new Set(currentVisibleMarkerLabelKeys())
+  if (visibleKeys.size === 0) {
+    return
+  }
+
+  const nextOffsets = { ...(markerLabelManualOffsets.value || {}) }
+  visibleKeys.forEach((key) => {
+    delete nextOffsets[key]
+  })
+  markerLabelManualOffsets.value = nextOffsets
+  saveMarkerLabelManualOffsets()
+  markerCountStyleCache.clear()
+  refreshMarkerLabelAvoidanceLayout()
+}
+
+function clearAllMarkerLabelManualOffsets() {
+  markerLabelManualOffsets.value = {}
+  try {
+    window.localStorage.removeItem(MARKER_LABEL_MANUAL_OFFSETS_STORAGE_KEY)
+  } catch {
+    // Ignore localStorage failures.
+  }
+  markerCountStyleCache.clear()
+  refreshMarkerLabelAvoidanceLayout()
+}
+
+function stopMarkerLabelDrag({ save = false } = {}) {
+  if (!markerLabelDragState) {
+    return
+  }
+
+  const state = markerLabelDragState
+  window.removeEventListener('pointermove', handleMarkerLabelDragMove)
+  window.removeEventListener('pointerup', handleMarkerLabelDragEnd)
+  window.removeEventListener('pointercancel', handleMarkerLabelDragCancel)
+
+  state.feature?.set?.('marker_label_dragging', false, true)
+  if (state.feature) {
+    state.feature.changed()
+  }
+  restoreMapDragPanForLabelDrag(state.dragInteractions)
+
+  markerLabelDragState = null
+
+  if (save && state.hasMoved && state.labelKey && state.currentOffset) {
+    setMarkerLabelManualOffset(state.labelKey, state.currentOffset)
+    markerLabelSuppressNextClick = true
+  }
+
+  markerCountStyleCache.clear()
+  refreshMarkerLabelAvoidanceLayout()
+}
+
+function handleMarkerLabelDragMove(event) {
+  if (!markerLabelDragState || !mapInstance) {
+    return
+  }
+
+  event.preventDefault?.()
+  event.stopPropagation?.()
+  const pixel = eventPixelFromBrowserEvent(event)
+  if (!pixel) {
+    return
+  }
+
+  const deltaX = pixel[0] - markerLabelDragState.startPixel[0]
+  const deltaY = pixel[1] - markerLabelDragState.startPixel[1]
+  const nextOffset = {
+    offsetX: markerLabelDragState.startOffset.offsetX + deltaX,
+    offsetY: markerLabelDragState.startOffset.offsetY + deltaY,
+    textAlign: markerLabelAlignForOffset({
+      offsetX: markerLabelDragState.startOffset.offsetX + deltaX,
+      offsetY: markerLabelDragState.startOffset.offsetY + deltaY,
+    }),
+  }
+  markerLabelDragState.currentOffset = nextOffset
+  markerLabelDragState.hasMoved = markerLabelDragState.hasMoved || Math.hypot(deltaX, deltaY) > 2
+  applyManualLabelDragOffset(markerLabelDragState.feature, nextOffset)
+}
+
+function handleMarkerLabelDragEnd(event) {
+  event?.preventDefault?.()
+  event?.stopPropagation?.()
+  stopMarkerLabelDrag({ save: true })
+}
+
+function handleMarkerLabelDragCancel(event) {
+  event?.preventDefault?.()
+  event?.stopPropagation?.()
+  stopMarkerLabelDrag({ save: false })
+}
+
+function startMarkerLabelDrag(mapEvent, hit) {
+  if (!markerLabelManualOptions.value.enabled || !hit?.labelKey || !hit.feature) {
+    return false
+  }
+
+  const originalEvent = mapEvent.originalEvent
+  originalEvent?.preventDefault?.()
+  originalEvent?.stopPropagation?.()
+
+  markerLabelDragState = {
+    labelKey: hit.labelKey,
+    feature: hit.feature,
+    startPixel: [...mapEvent.pixel],
+    startOffset: { ...hit.offset },
+    currentOffset: { ...hit.offset },
+    hasMoved: false,
+    dragInteractions: suspendMapDragPanForLabelDrag(),
+  }
+  markerLabelSuppressNextClick = true
+  hit.feature.set('marker_label_dragging', true, true)
+  hit.feature.changed()
+  markerCountStyleCache.clear()
+
+  window.addEventListener('pointermove', handleMarkerLabelDragMove, { passive: false })
+  window.addEventListener('pointerup', handleMarkerLabelDragEnd, { passive: false })
+  window.addEventListener('pointercancel', handleMarkerLabelDragCancel, { passive: false })
+  return true
+}
+
+function resetMarkerLabelManualOffsetFromEvent(mapEvent) {
+  if (!markerLabelManualOptions.value.enabled) {
+    return false
+  }
+
+  const hit = markerLabelHitAtPixel(mapEvent.pixel)
+  if (!hit?.labelKey || !markerLabelManualOffsets.value?.[hit.labelKey]) {
+    return false
+  }
+
+  mapEvent.originalEvent?.preventDefault?.()
+  mapEvent.originalEvent?.stopPropagation?.()
+  clearMarkerLabelManualOffset(hit.labelKey)
+  markerLabelSuppressNextClick = true
+  return true
+}
+
+function resetMarkerLabelManualOffsetFromBrowserEvent(event) {
+  if (!markerLabelManualOptions.value.enabled || !mapInstance) {
+    return false
+  }
+
+  const pixel = eventPixelFromBrowserEvent(event)
+  const hit = markerLabelHitAtPixel(pixel)
+  if (!hit?.labelKey || !markerLabelManualOffsets.value?.[hit.labelKey]) {
+    return false
+  }
+
+  event.preventDefault?.()
+  event.stopPropagation?.()
+  clearMarkerLabelManualOffset(hit.labelKey)
+  markerLabelSuppressNextClick = true
+  return true
+}
+
+function printMapMarkerRenderStats() {
+  const features = mapMarkerSource?.getFeatures?.() || []
+  let labelCount = 0
+
+  for (const feature of features) {
+    const clusteredFeatures = feature.get('features')
+    const assets = clusteredFeatureAssets(feature)
+    const count = assets.length || (Array.isArray(clusteredFeatures) ? clusteredFeatures.length : Number(feature.get('point_count') || 1))
+    const labelText = markerExternalLabel(feature, clusteredFeatures, count)
+    if (String(labelText || '').trim()) {
+      labelCount += 1
+    }
+  }
+
+  return {
+    markerCount: features.length,
+    labelCount,
+    leaderLineCount: markerLabelIsEnabled() && markerLabelLineOptions.value.enabled ? labelCount : 0,
+  }
+}
+
+function printMapStateSnapshot(extra = {}) {
+  const stats = printMapMarkerRenderStats()
+  return {
+    basemap: activeBasemap.value,
+    renderScale: normalizePrintMapScale(printMapOptions.value.renderScale),
+    pointStyle: pointMarkerStyle.value,
+    labelEnabled: markerLabelIsEnabled(),
+    labelMode: markerLabelOptions.value.mode,
+    labelPosition: markerLabelOptions.value.position,
+    labelSize: markerLabelOptions.value.size,
+    leaderLineEnabled: markerLabelLineOptions.value.enabled && markerLabelIsEnabled(),
+    leaderLineLength: markerLabelLineOptions.value.lengthPx,
+    leaderLineWidth: markerLabelLineOptions.value.widthPx,
+    leaderLineShape: markerLabelLineOptions.value.shape,
+    leaderLineStyle: markerLabelLineOptions.value.strokeStyle,
+    clusterEnabled: markerClusterOptions.value.enabled,
+    clusterDistance: markerClusterOptions.value.radiusMeters,
+    labelAvoidanceEnabled: markerLabelAvoidanceOptions.value.enabled && markerLabelIsEnabled(),
+    labelAvoidanceMode: markerLabelAvoidanceOptions.value.mode,
+    labelAvoidanceStrength: markerLabelAvoidanceOptions.value.strength,
+    labelAvoidanceSpacing: markerLabelAvoidanceOptions.value.spacingPx,
+    labelAvoidanceMaxOffset: markerLabelAvoidanceOptions.value.maxOffsetPx,
+    markerCount: stats.markerCount,
+    labelCount: stats.labelCount,
+    leaderLineCount: stats.leaderLineCount,
+    ...extra,
+  }
 }
 
 function parseCoordinate(value) {
@@ -2686,8 +3253,20 @@ function setupMapClickHandler() {
   }
 
   mapClickReady = true
+  const viewport = mapInstance.getViewport?.()
+  if (viewport && !markerLabelViewportDblClickHandler) {
+    markerLabelViewportDblClickHandler = (event) => {
+      resetMarkerLabelManualOffsetFromBrowserEvent(event)
+    }
+    viewport.addEventListener('dblclick', markerLabelViewportDblClickHandler, true)
+  }
 
   mapInstance.on('singleclick', async (event) => {
+    if (markerLabelSuppressNextClick) {
+      markerLabelSuppressNextClick = false
+      return
+    }
+
     if (manualGpsAsset.value) {
       setManualGpsDraftFromMapCoordinate(event.coordinate)
       return
@@ -2707,6 +3286,24 @@ function setupMapClickHandler() {
     }
   })
 
+  mapInstance.on('pointerdown', (event) => {
+    if (!markerLabelManualOptions.value.enabled || manualGpsAsset.value) {
+      return
+    }
+
+    const hit = markerLabelHitAtPixel(event.pixel)
+    if (hit) {
+      startMarkerLabelDrag(event, hit)
+    }
+  })
+
+  mapInstance.on('dblclick', (event) => {
+    if (resetMarkerLabelManualOffsetFromEvent(event)) {
+      return false
+    }
+    return undefined
+  })
+
   mapInstance.on('pointermove', (event) => {
     const target = mapInstance.getTargetElement()
 
@@ -2716,6 +3313,16 @@ function setupMapClickHandler() {
 
     if (manualGpsAsset.value) {
       target.style.cursor = 'crosshair'
+      return
+    }
+
+    if (markerLabelDragState) {
+      target.style.cursor = 'grabbing'
+      return
+    }
+
+    if (markerLabelManualOptions.value.enabled && markerLabelHitAtPixel(event.pixel)) {
+      target.style.cursor = 'grab'
       return
     }
 
@@ -2765,6 +3372,7 @@ function updateMapMarkers(shouldFit = false) {
     feature.set('map_label', group.items[0]?.mapLabelIndex || 1)
     feature.set('project_sequence_label', group.items[0]?.projectSequenceIndex || 1)
     feature.set('marker_label_items', labelItems)
+    feature.set('marker_label_key', markerLabelKeyForAssets(assets))
     mapMarkerSource.addFeature(feature)
     group.items.forEach((item) => coordinates.push(item.coordinate))
   }
@@ -3531,6 +4139,15 @@ function mapPrintDpiWarn(message, payload = undefined) {
   console.warn(`[MapPrintDpiDebug] ${message}`, payload)
 }
 
+function printMapDebug(message, payload = undefined) {
+  if (payload === undefined) {
+    console.log(`[PrintMapDebug] ${message}`)
+    return
+  }
+
+  console.log(`[PrintMapDebug] ${message}`, payload)
+}
+
 function loadImageFromDataUrl(dataUrl) {
   return new Promise((resolve, reject) => {
     const image = new Image()
@@ -3961,6 +4578,9 @@ async function captureCurrentMapImageLegacy() {
   }
 
   refreshMarkerLabelAvoidanceLayout()
+  printMapDebug('print render start', printMapStateSnapshot({
+    legacyCapture: true,
+  }))
   mapInstance.renderSync()
   await waitForMs(180)
 
@@ -4054,6 +4674,14 @@ async function captureCurrentMapImageLegacy() {
   context.globalAlpha = 1
   context.setTransform(1, 0, 0, 1, 0, 0)
 
+  printMapDebug('print render completed', printMapStateSnapshot({
+    legacyCapture: true,
+    actualScale: 1,
+    outputWidth: exportCanvas.width,
+    outputHeight: exportCanvas.height,
+    basemapWarning: basemapWarning || '',
+  }))
+
   return {
     imageUrl: exportCanvas.toDataURL('image/png'),
     basemapWarning,
@@ -4066,6 +4694,9 @@ async function captureCurrentMapImage() {
   }
 
   refreshMarkerLabelAvoidanceLayout()
+  printMapDebug('print render start', printMapStateSnapshot({
+    requestedScale: normalizePrintMapScale(printMapOptions.value.renderScale),
+  }))
   mapInstance.renderSync()
   await waitForMs(180)
 
@@ -4196,6 +4827,13 @@ async function captureCurrentMapImage() {
 
   context.globalAlpha = 1
   context.setTransform(1, 0, 0, 1, 0, 0)
+
+  printMapDebug('print render completed', printMapStateSnapshot({
+    actualScale: outputScale,
+    outputWidth: exportCanvas.width,
+    outputHeight: exportCanvas.height,
+    basemapWarning: basemapWarning || '',
+  }))
 
   return {
     imageUrl: exportCanvas.toDataURL('image/png'),
@@ -7329,6 +7967,10 @@ watch(markerLabelAvoidanceOptions, () => {
   refreshMarkerLabelAvoidanceLayout()
 }, { deep: true })
 
+watch(markerLabelManualOptions, () => {
+  saveMarkerLabelManualOptions()
+}, { deep: true })
+
 watch(markerClusterOptions, () => {
   saveMarkerClusterOptions()
   markerCountStyleCache.clear()
@@ -8994,6 +9636,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', handleWindowResize)
   stopSidebarResize()
   stopRemarkDialogDrag()
+  stopMarkerLabelDrag({ save: false })
   stopTrackedTaskPolling()
   stopSmartPolling()
 
@@ -9008,6 +9651,11 @@ onBeforeUnmount(() => {
 
   if (manualGpsSource) {
     manualGpsSource.clear()
+  }
+
+  if (markerLabelViewportDblClickHandler && mapInstance?.getViewport?.()) {
+    mapInstance.getViewport().removeEventListener('dblclick', markerLabelViewportDblClickHandler, true)
+    markerLabelViewportDblClickHandler = null
   }
 
   if (mapClusterSource) {
@@ -10178,6 +10826,25 @@ onBeforeUnmount(() => {
                     </select>
                   </label>
                   <p class="panel-muted">当前避让：{{ markerLabelAvoidanceStatusText }}</p>
+                </section>
+                <section class="map-marker-manual-settings" aria-label="标签手动调整设置">
+                  <div class="map-marker-label-heading">
+                    <strong>标签手动调整</strong>
+                    <span>拖动单个文字标签后，将相对点位的偏移保存到本机浏览器。</span>
+                  </div>
+                  <label class="map-marker-label-toggle">
+                    <input v-model="markerLabelManualOptions.enabled" type="checkbox" />
+                    <span>启用标签拖拽调整</span>
+                  </label>
+                  <div class="map-marker-manual-actions">
+                    <button type="button" class="light-btn small-btn" @click="clearVisibleMarkerLabelManualOffsets">
+                      恢复当前视图标签自动位置
+                    </button>
+                    <button type="button" class="light-btn danger-text-btn small-btn" @click="clearAllMarkerLabelManualOffsets">
+                      恢复全部标签自动位置
+                    </button>
+                  </div>
+                  <p class="panel-muted">{{ markerLabelManualStatusText }}</p>
                 </section>
                 <section class="map-marker-style-settings" aria-label="点位样式设置">
                   <div class="map-marker-label-heading">
