@@ -264,6 +264,7 @@ code {
 .right-panel {
   position: absolute;
   inset: 0;
+  left: 0 !important;
   z-index: 1;
   height: 100%;
   min-height: 0;
@@ -2331,6 +2332,14 @@ select:focus {
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.98);
   box-shadow: 0 8px 28px rgba(15, 23, 42, 0.24);
+}
+
+.app-shell.print-clean-mode .app-header,
+.app-shell.print-clean-mode .left-panel,
+.app-shell.print-clean-mode .osm-map-toolbar,
+.app-shell.print-clean-mode .osm-side-drawer {
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 .osm-side-drawer-header {

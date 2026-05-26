@@ -157,7 +157,6 @@ const sidebarWidth = ref(SIDEBAR_DEFAULT_WIDTH)
 const sidebarWidthBeforeMaximize = ref(SIDEBAR_DEFAULT_WIDTH)
 const sidebarMaximized = ref(false)
 const sidebarResizing = ref(false)
-let sidebarResizeFrame = null
 const activeSidebarTab = ref('project')
 const sidebarTabs = [
   { key: 'project', name: '项目', tooltip: '项目管理：创建、筛选和高亮查看工程项目，控制地图、照片和点位的显示范围。' },
@@ -658,6 +657,7 @@ const printPhotoOptions = ref({
 })
 
 const printMapPreviewLoading = ref(false)
+const printCleanMode = ref(false)
 const printMapPreview = ref({
   open: false,
   imageUrl: '',
@@ -1039,7 +1039,7 @@ const sidebarStyle = computed(() => ({
 }))
 
 const rightPanelStyle = computed(() => ({
-  left: sidebarOpen.value && !sidebarMaximized.value ? `${sidebarWidth.value}px` : '0px',
+  left: '0px',
 }))
 
 const assetRemarkDialogStyle = computed(() => {
@@ -3585,18 +3585,6 @@ function clampSidebarWidth(width) {
   return Math.round(Math.min(Math.max(numericWidth, SIDEBAR_MIN_WIDTH), dragLimit))
 }
 
-function refreshMapSizeWhileResizing() {
-  if (sidebarResizeFrame) {
-    return
-  }
-
-  sidebarResizeFrame = requestAnimationFrame(() => {
-    sidebarResizeFrame = null
-    mapInstance?.updateSize()
-    scheduleMaplibreSync()
-  })
-}
-
 function setSidebarWidth(width, { remember = true } = {}) {
   sidebarWidth.value = clampSidebarWidth(width)
 
@@ -3613,8 +3601,6 @@ function toggleSidebarMaximize() {
     sidebarMaximized.value = false
     setSidebarWidth(sidebarWidthBeforeMaximize.value || SIDEBAR_DEFAULT_WIDTH)
   }
-
-  refreshMapSizeSoon()
 }
 
 function stopSidebarResize() {
@@ -3626,7 +3612,6 @@ function stopSidebarResize() {
   window.removeEventListener('pointermove', handleSidebarResizeMove)
   window.removeEventListener('pointerup', stopSidebarResize)
   window.removeEventListener('pointercancel', stopSidebarResize)
-  refreshMapSizeSoon()
 }
 
 function handleSidebarResizeMove(event) {
@@ -3637,7 +3622,6 @@ function handleSidebarResizeMove(event) {
   setSidebarWidth(event.clientX, { remember: false })
   sidebarMaximized.value = false
   sidebarWidthBeforeMaximize.value = sidebarWidth.value
-  refreshMapSizeWhileResizing()
 }
 
 function startSidebarResize(event) {
@@ -3681,19 +3665,16 @@ function toggleSidebar() {
     resetSidebarWidthState()
     sidebarOpen.value = true
   }
-  refreshMapSizeSoon()
 }
 
 function openSidebar() {
   resetSidebarWidthState()
   sidebarOpen.value = true
-  refreshMapSizeSoon()
 }
 
 function closeSidebar() {
   sidebarOpen.value = false
   resetSidebarWidthState()
-  refreshMapSizeSoon()
 }
 
 function setSidebarTab(tabKey) {
@@ -4560,18 +4541,6 @@ async function captureCurrentVectorBasemapForPrint() {
   }
 }
 
-function fitMapToPrintableProjectPoints() {
-  if (!mapInstance || mapPointStats.value.valid < 1) {
-    return
-  }
-
-  if (printMapOptions.value.range !== 'current_project') {
-    return
-  }
-
-  updateMapMarkers(true)
-}
-
 async function captureCurrentMapImageLegacy() {
   if (!mapInstance) {
     throw new Error('地图尚未初始化。')
@@ -4908,13 +4877,12 @@ async function openPrintMapPreview() {
   }
 
   printMapPreviewLoading.value = true
+  printCleanMode.value = true
   showPlaceholderMessage('正在生成地图打印预览，请稍候……')
 
   try {
-    fitMapToPrintableProjectPoints()
-    await waitForMs(printMapOptions.value.range === 'current_project' ? 520 : 220)
-    refreshMapSize()
     await nextTick()
+    await waitForMs(180)
 
     const { imageUrl, basemapWarning } = await captureCurrentMapImage()
     const createdAt = new Date().toLocaleString('zh-CN', { hour12: false })
@@ -4943,6 +4911,7 @@ async function openPrintMapPreview() {
   } catch (error) {
     showPlaceholderMessage(`地图打印预览生成失败：${error?.message || String(error)}。`)
   } finally {
+    printCleanMode.value = false
     printMapPreviewLoading.value = false
   }
 }
@@ -9640,11 +9609,6 @@ onBeforeUnmount(() => {
   stopTrackedTaskPolling()
   stopSmartPolling()
 
-  if (sidebarResizeFrame) {
-    cancelAnimationFrame(sidebarResizeFrame)
-    sidebarResizeFrame = null
-  }
-
   if (mapMarkerSource) {
     mapMarkerSource.clear()
   }
@@ -9672,7 +9636,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div :class="['app-shell', { 'sidebar-is-resizing': sidebarResizing }]">
+  <div :class="['app-shell', { 'sidebar-is-resizing': sidebarResizing, 'print-clean-mode': printCleanMode }]">
     <header class="app-header">
       <div class="brand-block">
         <div class="brand-row">
