@@ -12,6 +12,7 @@ import ClusterSource from 'ol/source/Cluster'
 import { fromLonLat, toLonLat } from 'ol/proj'
 import Feature from 'ol/Feature'
 import Point from 'ol/geom/Point'
+import LineString from 'ol/geom/LineString'
 import { boundingExtent, containsCoordinate } from 'ol/extent'
 import { Circle as CircleStyle, Fill, Icon, Stroke, Style, Text } from 'ol/style'
 import ScaleLine from 'ol/control/ScaleLine'
@@ -214,6 +215,14 @@ const MARKER_CLUSTER_STORAGE_KEYS = {
   radiusMeters: 'photoMap.markerCluster.radiusMeters',
 }
 
+const MARKER_LABEL_LINE_STORAGE_KEYS = {
+  enabled: 'photoMap.markerLabelLine.enabled',
+  lengthPx: 'photoMap.markerLabelLine.lengthPx',
+  widthPx: 'photoMap.markerLabelLine.widthPx',
+  shape: 'photoMap.markerLabelLine.shape',
+  strokeStyle: 'photoMap.markerLabelLine.strokeStyle',
+}
+
 const POINT_MARKER_STYLE_STORAGE_KEY = 'photo-map-point-marker-style'
 
 // 点位标签用于主地图交互层，打印预览通过当前地图截图同步呈现。
@@ -251,6 +260,36 @@ const markerClusterRadiusOptions = [
   { value: 1000, label: '1000 米' },
   { value: 2000, label: '2000 米' },
   { value: 5000, label: '5000 米' },
+]
+
+const markerLabelLineLengthOptions = [
+  { value: 8, label: '8 px' },
+  { value: 12, label: '12 px' },
+  { value: 16, label: '16 px' },
+  { value: 24, label: '24 px' },
+  { value: 32, label: '32 px' },
+  { value: 48, label: '48 px' },
+  { value: 64, label: '64 px' },
+]
+
+const markerLabelLineWidthOptions = [
+  { value: 1, label: '1 px' },
+  { value: 1.5, label: '1.5 px' },
+  { value: 2, label: '2 px' },
+  { value: 3, label: '3 px' },
+  { value: 4, label: '4 px' },
+]
+
+const markerLabelLineShapeOptions = [
+  { value: 'straight', label: '直线' },
+  { value: 'polyline', label: '折线' },
+  { value: 'curve', label: '弧线' },
+]
+
+const markerLabelLineStrokeOptions = [
+  { value: 'solid', label: '实线' },
+  { value: 'dashed', label: '虚线' },
+  { value: 'dotted', label: '点线' },
 ]
 
 const pointMarkerStyleOptions = [
@@ -308,6 +347,18 @@ function saveMarkerClusterOptions() {
   }
 }
 
+function saveMarkerLabelLineOptions() {
+  try {
+    window.localStorage.setItem(MARKER_LABEL_LINE_STORAGE_KEYS.enabled, String(markerLabelLineOptions.value.enabled))
+    window.localStorage.setItem(MARKER_LABEL_LINE_STORAGE_KEYS.lengthPx, String(markerLabelLineOptions.value.lengthPx))
+    window.localStorage.setItem(MARKER_LABEL_LINE_STORAGE_KEYS.widthPx, String(markerLabelLineOptions.value.widthPx))
+    window.localStorage.setItem(MARKER_LABEL_LINE_STORAGE_KEYS.shape, markerLabelLineOptions.value.shape)
+    window.localStorage.setItem(MARKER_LABEL_LINE_STORAGE_KEYS.strokeStyle, markerLabelLineOptions.value.strokeStyle)
+  } catch {
+    // 连线设置是轻量偏好设置，localStorage 不可用时不影响地图主功能。
+  }
+}
+
 function savePointMarkerStyle() {
   try {
     window.localStorage.setItem(POINT_MARKER_STYLE_STORAGE_KEY, pointMarkerStyle.value)
@@ -329,6 +380,14 @@ const markerClusterOptions = ref({
   radiusMeters: storedNumberOptionValue(MARKER_CLUSTER_STORAGE_KEYS.radiusMeters, markerClusterRadiusOptions, 20),
 })
 
+const markerLabelLineOptions = ref({
+  enabled: storedBooleanValue(MARKER_LABEL_LINE_STORAGE_KEYS.enabled, true),
+  lengthPx: storedNumberOptionValue(MARKER_LABEL_LINE_STORAGE_KEYS.lengthPx, markerLabelLineLengthOptions, 24),
+  widthPx: storedNumberOptionValue(MARKER_LABEL_LINE_STORAGE_KEYS.widthPx, markerLabelLineWidthOptions, 1.5),
+  shape: storedOptionValue(MARKER_LABEL_LINE_STORAGE_KEYS.shape, markerLabelLineShapeOptions, 'straight'),
+  strokeStyle: storedOptionValue(MARKER_LABEL_LINE_STORAGE_KEYS.strokeStyle, markerLabelLineStrokeOptions, 'solid'),
+})
+
 const pointMarkerStyle = ref(storedOptionValue(POINT_MARKER_STYLE_STORAGE_KEY, pointMarkerStyleOptions, 'pin'))
 
 const markerClusterStatusText = computed(() => {
@@ -337,6 +396,16 @@ const markerClusterStatusText = computed(() => {
 
 const pointMarkerStyleText = computed(() => {
   return pointMarkerStyleOptions.find((option) => option.value === pointMarkerStyle.value)?.label || '指针'
+})
+
+const markerLabelLineStatusText = computed(() => {
+  if (!markerLabelLineOptions.value.enabled) {
+    return '关闭'
+  }
+
+  const shapeText = markerLabelLineShapeOptions.find((option) => option.value === markerLabelLineOptions.value.shape)?.label || '直线'
+  const strokeText = markerLabelLineStrokeOptions.find((option) => option.value === markerLabelLineOptions.value.strokeStyle)?.label || '实线'
+  return `开启 / ${markerLabelLineOptions.value.lengthPx}px / ${markerLabelLineOptions.value.widthPx}px / ${shapeText} / ${strokeText}`
 })
 
 const printMapScaleOptions = [
@@ -546,7 +615,7 @@ const printMapElementText = computed(() => {
 })
 
 const printMapOptionText = computed(() => {
-  return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapQualityText.value} / ${printMapScaleText.value} / ${printMapRangeText.value} / 点位：${pointMarkerStyleText.value} / 聚合：${markerClusterStatusText.value} / 显示：${printMapElementText.value}`
+  return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapQualityText.value} / ${printMapScaleText.value} / ${printMapRangeText.value} / 点位：${pointMarkerStyleText.value} / 聚合：${markerClusterStatusText.value} / 连线：${markerLabelLineStatusText.value} / 显示：${printMapElementText.value}`
 })
 
 const printPhotoOptionText = computed(() => {
@@ -1349,31 +1418,63 @@ function markerLabelTextSize() {
   }
 }
 
+function markerLabelLineLengthPx() {
+  const value = Number(markerLabelLineOptions.value.lengthPx)
+  return markerLabelLineLengthOptions.some((option) => option.value === value) ? value : 24
+}
+
+function markerLabelLineWidthPx() {
+  const value = Number(markerLabelLineOptions.value.widthPx)
+  return markerLabelLineWidthOptions.some((option) => option.value === value) ? value : 1.5
+}
+
+function markerLabelConnectorStartOffset() {
+  const markerShape = pointMarkerStyle.value === 'dot' ? 'dot' : 'pin'
+  const position = markerLabelOptions.value.position
+
+  if (markerShape === 'dot') {
+    return { x: 0, y: 0 }
+  }
+
+  switch (position) {
+    case 'top':
+      return { x: 0, y: -38 }
+    case 'bottom':
+      return { x: 0, y: -8 }
+    case 'left':
+    case 'right':
+    default:
+      return { x: 0, y: -28 }
+  }
+}
+
 function markerLabelOffset() {
+  const lineLength = markerLabelLineLengthPx()
+
   if (pointMarkerStyle.value === 'dot') {
     switch (markerLabelOptions.value.position) {
       case 'left':
-        return { offsetX: -14, offsetY: 0, textAlign: 'right' }
+        return { offsetX: -(lineLength + 12), offsetY: 0, textAlign: 'right' }
       case 'top':
-        return { offsetX: 0, offsetY: -18, textAlign: 'center' }
+        return { offsetX: 0, offsetY: -(lineLength + 12), textAlign: 'center' }
       case 'bottom':
-        return { offsetX: 0, offsetY: 18, textAlign: 'center' }
+        return { offsetX: 0, offsetY: lineLength + 12, textAlign: 'center' }
       case 'right':
       default:
-        return { offsetX: 14, offsetY: 0, textAlign: 'left' }
+        return { offsetX: lineLength + 12, offsetY: 0, textAlign: 'left' }
     }
   }
 
   switch (markerLabelOptions.value.position) {
     case 'left':
-      return { offsetX: -28, offsetY: -34, textAlign: 'right' }
+      return { offsetX: -(lineLength + 18), offsetY: -34, textAlign: 'right' }
     case 'top':
-      return { offsetX: 0, offsetY: -60, textAlign: 'center' }
+      return { offsetX: 0, offsetY: -(lineLength + 40), textAlign: 'center' }
     case 'bottom':
-      return { offsetX: 0, offsetY: 12, textAlign: 'center' }
+      return { offsetX: 0, offsetY: lineLength + 12, textAlign: 'center' }
     case 'right':
     default:
-      return { offsetX: 28, offsetY: -34, textAlign: 'left' }
+      return { offsetX: lineLength + 18, offsetY: -34, textAlign: 'left' }
   }
 }
 
@@ -1635,6 +1736,8 @@ function markerLabelStyle(text, selected = false, current = false) {
     current ? 'current' : 'other',
     markerLabelOptions.value.position,
     markerLabelOptions.value.size,
+    pointMarkerStyle.value,
+    markerLabelLineLengthPx(),
     withBackground ? 'bg' : 'plain',
     labelText,
   ].join(':')
@@ -1668,7 +1771,106 @@ function markerLabelStyle(text, selected = false, current = false) {
   return markerCountStyleCache.get(key)
 }
 
-function markerStyleForCount(count, selected = false, kind = 'cluster', current = false, externalLabel = '') {
+function markerLabelConnectorLineDash() {
+  const width = markerLabelLineWidthPx()
+  switch (markerLabelLineOptions.value.strokeStyle) {
+    case 'dashed':
+      return [Math.max(5, width * 4), Math.max(4, width * 3)]
+    case 'dotted':
+      return [Math.max(1, width * 0.8), Math.max(4, width * 3)]
+    case 'solid':
+    default:
+      return undefined
+  }
+}
+
+function markerLabelConnectorStrokeColor(selected = false, current = false) {
+  if (selected) {
+    return 'rgba(194, 65, 12, 0.78)'
+  }
+  if (current) {
+    return 'rgba(153, 27, 27, 0.72)'
+  }
+  return 'rgba(51, 65, 85, 0.72)'
+}
+
+function markerScreenOffsetToCoordinate(anchor, offset, resolution) {
+  return [
+    anchor[0] + offset.x * resolution,
+    anchor[1] - offset.y * resolution,
+  ]
+}
+
+function markerLabelConnectorScreenPath(start, end) {
+  const shape = markerLabelLineOptions.value.shape
+  if (shape === 'polyline') {
+    if (markerLabelOptions.value.position === 'left' || markerLabelOptions.value.position === 'right') {
+      return [start, { x: end.x, y: start.y }, end]
+    }
+    return [start, { x: start.x, y: end.y }, end]
+  }
+
+  if (shape === 'curve') {
+    const mid = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 }
+    const dx = end.x - start.x
+    const dy = end.y - start.y
+    const distance = Math.hypot(dx, dy) || 1
+    const curveOffset = Math.min(16, Math.max(6, distance * 0.18))
+    const direction = markerLabelOptions.value.position === 'left' || markerLabelOptions.value.position === 'bottom' ? -1 : 1
+    const control = {
+      x: mid.x + (-dy / distance) * curveOffset * direction,
+      y: mid.y + (dx / distance) * curveOffset * direction,
+    }
+    const points = []
+    for (let index = 0; index <= 10; index += 1) {
+      const t = index / 10
+      const reverse = 1 - t
+      points.push({
+        x: reverse * reverse * start.x + 2 * reverse * t * control.x + t * t * end.x,
+        y: reverse * reverse * start.y + 2 * reverse * t * control.y + t * t * end.y,
+      })
+    }
+    return points
+  }
+
+  return [start, end]
+}
+
+function markerLabelConnectorStyle(feature, resolution = 1, selected = false, current = false, labelText = '') {
+  if (!markerLabelLineOptions.value.enabled || !markerLabelIsEnabled() || !String(labelText || '').trim()) {
+    return null
+  }
+
+  const geometry = feature?.getGeometry?.()
+  const anchor = geometry?.getCoordinates?.()
+  if (!Array.isArray(anchor) || anchor.length < 2 || !Number.isFinite(anchor[0]) || !Number.isFinite(anchor[1])) {
+    return null
+  }
+
+  const safeResolution = Number.isFinite(Number(resolution)) && Number(resolution) > 0
+    ? Number(resolution)
+    : mapInstance?.getView?.()?.getResolution?.() || 1
+  const labelOffset = markerLabelOffset()
+  const start = markerLabelConnectorStartOffset()
+  const end = { x: labelOffset.offsetX, y: labelOffset.offsetY }
+  const coordinates = markerLabelConnectorScreenPath(start, end)
+    .map((offset) => markerScreenOffsetToCoordinate(anchor, offset, safeResolution))
+
+  if (coordinates.length < 2) {
+    return null
+  }
+
+  return new Style({
+    geometry: new LineString(coordinates),
+    stroke: new Stroke({
+      color: markerLabelConnectorStrokeColor(selected, current),
+      width: markerLabelLineWidthPx(),
+      lineDash: markerLabelConnectorLineDash(),
+    }),
+  })
+}
+
+function markerStyleForCount(count, selected = false, kind = 'cluster', current = false, externalLabel = '', feature = null, resolution = 1) {
   const label = kind === 'single' ? '' : markerCountLabel(count)
   const markerShape = pointMarkerStyle.value === 'dot' ? 'dot' : 'pin'
   const key = `${kind}:${selected ? 'selected' : 'normal'}:${current ? 'current' : 'other'}:${label}:${markerShape}`
@@ -1728,7 +1930,13 @@ function markerStyleForCount(count, selected = false, kind = 'cluster', current 
     return pinStyle
   }
 
-  return [pinStyle, markerLabelStyle(externalLabel, selected, current)]
+  const styles = []
+  const connectorStyle = markerLabelConnectorStyle(feature, resolution, selected, current, externalLabel)
+  if (connectorStyle) {
+    styles.push(connectorStyle)
+  }
+  styles.push(pinStyle, markerLabelStyle(externalLabel, selected, current))
+  return styles
 }
 
 function singleMarkerLabelFromCluster(clusteredFeatures, feature) {
@@ -1782,7 +1990,7 @@ function clusteredFeatureHasCurrentProject(clusteredFeatures, feature) {
   return features.some((item) => featureAssets(item).some((asset) => assetBelongsToCurrentProject(asset)))
 }
 
-function markerStyleFunction(feature) {
+function markerStyleFunction(feature, resolution) {
   const clusteredFeatures = feature.get('features')
   const assets = clusteredFeatureAssets(feature)
   const count = assets.length || (Array.isArray(clusteredFeatures) ? clusteredFeatures.length : Number(feature.get('point_count') || 1))
@@ -1791,11 +1999,11 @@ function markerStyleFunction(feature) {
   const externalLabel = markerExternalLabel(feature, clusteredFeatures, count)
 
   if (count > 1) {
-    return markerStyleForCount(count, selected, 'cluster', current, externalLabel)
+    return markerStyleForCount(count, selected, 'cluster', current, externalLabel, feature, resolution)
   }
 
   const singleLabel = singleMarkerLabelFromCluster(clusteredFeatures, feature)
-  return markerStyleForCount(singleLabel, selected, 'single', current, externalLabel)
+  return markerStyleForCount(singleLabel, selected, 'single', current, externalLabel, feature, resolution)
 }
 
 function parseCoordinate(value) {
@@ -6763,6 +6971,12 @@ watch(markerLabelOptions, () => {
   refreshMarkerStyles()
 }, { deep: true })
 
+watch(markerLabelLineOptions, () => {
+  saveMarkerLabelLineOptions()
+  markerCountStyleCache.clear()
+  refreshMarkerStyles()
+}, { deep: true })
+
 watch(markerClusterOptions, () => {
   saveMarkerClusterOptions()
   markerCountStyleCache.clear()
@@ -9494,6 +9708,65 @@ onBeforeUnmount(() => {
                     </select>
                   </label>
                   <p class="panel-muted">当前聚合：{{ markerClusterStatusText }}</p>
+                </section>
+                <section class="map-marker-line-settings" aria-label="点位标签连线设置">
+                  <div class="map-marker-label-heading">
+                    <strong>点位标签连线</strong>
+                    <span>连接照片点位和旁边的文字标签</span>
+                  </div>
+                  <label class="map-marker-label-toggle">
+                    <input v-model="markerLabelLineOptions.enabled" type="checkbox" />
+                    <span>显示标签连接线</span>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>线段长度</span>
+                    <select v-model.number="markerLabelLineOptions.lengthPx">
+                      <option
+                        v-for="option in markerLabelLineLengthOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>线段粗细</span>
+                    <select v-model.number="markerLabelLineOptions.widthPx">
+                      <option
+                        v-for="option in markerLabelLineWidthOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>线段形状</span>
+                    <select v-model="markerLabelLineOptions.shape">
+                      <option
+                        v-for="option in markerLabelLineShapeOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label class="map-marker-label-row">
+                    <span>线段样式</span>
+                    <select v-model="markerLabelLineOptions.strokeStyle">
+                      <option
+                        v-for="option in markerLabelLineStrokeOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <p class="panel-muted">当前连线：{{ markerLabelLineStatusText }}</p>
                 </section>
                 <section class="map-marker-style-settings" aria-label="点位样式设置">
                   <div class="map-marker-label-heading">
