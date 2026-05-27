@@ -176,31 +176,66 @@ const MAPLIBRE_CSS_URL = 'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.c
 const MAPLIBRE_LOAD_TIMEOUT_MS = 8000
 const MAPLIBRE_ZOOM_OFFSET = -1
 const MAPLIBRE_SYNC_DEBUG_LIMIT = 40
+const SHORTBREAD_VECTOR_TILE_URL = 'https://vector.openstreetmap.org/shortbread_v1/{z}/{x}/{y}.mvt'
+const SHORTBREAD_GLYPHS_URL = 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf'
+const SHORTBREAD_ATTRIBUTION = '© OpenStreetMap contributors'
 const TERRITORY_VECTOR_TILE_URL = 'https://basemaps.arcgis.com/arcgis/rest/services/World_Basemap_v2/VectorTileServer/tile/{z}/{y}/{x}.pbf'
 const SUPPORTED_MAPLIBRE_LAYER_TYPES = new Set(['background', 'fill', 'line', 'symbol', 'circle', 'heatmap', 'fill-extrusion', 'raster', 'hillshade'])
 
-const basemapOptions = [
-  { key: 'standard', name: '标准地图', note: '当前默认 OpenStreetMap 底图，兼容兜底。' },
-  {
+const vectorBasemapResources = {
+  shortbread: {
+    tiles: [SHORTBREAD_VECTOR_TILE_URL],
+    glyphs: SHORTBREAD_GLYPHS_URL,
+    sprite: '',
+    attribution: SHORTBREAD_ATTRIBUTION,
+    minzoom: 0,
+    maxzoom: 14,
+  },
+  arcgisTerritory: {
+    tiles: [TERRITORY_VECTOR_TILE_URL],
+    glyphs: '',
+    sprite: '',
+    attribution: 'Esri, OpenStreetMap contributors',
+    minzoom: 0,
+    maxzoom: 14,
+  },
+}
+
+const basemapConfig = {
+  standard: {
+    key: 'standard',
+    name: '标准地图',
+    type: 'raster',
+    note: '当前默认 OpenStreetMap 底图，兼容兜底。',
+  },
+  'vector-colorful': {
     key: 'vector-colorful',
+    type: 'vector',
+    styleKind: 'shortbread',
+    resourceKey: 'shortbread',
     name: '工程彩色图',
     note: '彩色矢量底图，道路、水系、建筑轮廓较清楚，适合现场查看。',
-    styleUrl: 'https://vector.openstreetmap.org/styles/shortbread/colorful.json',
+    styleUrl: '/map-styles/shortbread/colorful.json',
   },
-  {
+  'vector-territory': {
     key: 'vector-territory',
+    type: 'vector',
+    styleKind: 'arcgis',
+    resourceKey: 'arcgisTerritory',
     name: '工程浅色图',
     note: '浅色矢量底图，适合叠加点位、编号和后续打印输出。',
-    styleUrl: 'https://www.arcgis.com/sharing/rest/content/items/1c365daf37a744fbad748b67aa69dac8/resources/styles/root.json',
+    styleUrl: '/map-styles/shortbread/light.json',
   },
-]
+}
+
+const basemapOptions = Object.values(basemapConfig)
 
 function isBasemapKey(value) {
-  return basemapOptions.some((option) => option.key === value)
+  return Boolean(basemapConfig[value])
 }
 
 function isVectorBasemapKey(value) {
-  return value === 'vector-colorful' || value === 'vector-territory'
+  return basemapConfig[value]?.type === 'vector'
 }
 
 const MARKER_LABEL_STORAGE_KEYS = {
@@ -6063,8 +6098,61 @@ function loadMaplibre() {
 }
 
 function maplibreStyleUrl(key) {
-  const item = basemapOptions.find((option) => option.key === key)
-  return item?.styleUrl || basemapOptions[1].styleUrl
+  const item = basemapConfig[key]
+  return item?.styleUrl || basemapConfig['vector-colorful'].styleUrl
+}
+
+function maplibreBasemapConfig(key) {
+  return basemapConfig[key] || basemapConfig['vector-colorful']
+}
+
+function isArcgisVectorBasemapKey(key) {
+  return maplibreBasemapConfig(key)?.styleKind === 'arcgis'
+}
+
+function normalizeShortbreadVectorStyleForMapLibre(styleJson, key) {
+  const next = JSON.parse(JSON.stringify(styleJson || {}))
+  const config = maplibreBasemapConfig(key)
+  const resources = vectorBasemapResources[config.resourceKey || 'shortbread'] || vectorBasemapResources.shortbread
+  const sourceEntries = Object.entries(next.sources || {})
+
+  if (!sourceEntries.length) {
+    throw new Error('Shortbread style has no usable vector source.')
+  }
+
+  for (const [sourceId, source] of sourceEntries) {
+    if ((source?.type === 'vector' || Array.isArray(source?.tiles) || source?.url) && !Array.isArray(source?.tiles) && !source?.url) {
+      next.sources[sourceId] = {
+        ...source,
+        type: 'vector',
+        tiles: resources.tiles,
+        minzoom: resources.minzoom,
+        maxzoom: resources.maxzoom,
+        attribution: resources.attribution,
+      }
+      delete next.sources[sourceId].url
+    }
+  }
+
+  if (!next.glyphs && resources.glyphs) {
+    next.glyphs = resources.glyphs
+  }
+
+  if (!next.sprite && resources.sprite) {
+    next.sprite = resources.sprite
+  }
+
+  maplibreDebug('shortbread style normalized from local public asset', {
+    key,
+    styleUrl: config.styleUrl,
+    fallbackTiles: resources.tiles,
+    glyphs: next.glyphs || null,
+    sprite: next.sprite || null,
+    sourceCount: Object.keys(next.sources || {}).length,
+    layerCount: Array.isArray(next.layers) ? next.layers.length : 0,
+  })
+
+  return next
 }
 
 function maplibreStyleSummary(styleJson) {
@@ -6392,7 +6480,7 @@ async function fetchMaplibreStyleForDiagnostics(styleUrl, key = '') {
   const summary = maplibreStyleSummary(styleJson)
   maplibreDebug('style json parsed', summary)
 
-  if (key === 'vector-territory') {
+  if (isArcgisVectorBasemapKey(key)) {
     territoryStyleDiagnostics(styleJson, styleUrl)
   }
 
@@ -6413,7 +6501,13 @@ async function fetchMaplibreStyleForDiagnostics(styleUrl, key = '') {
 }
 
 function prepareMaplibreStyleForBasemap(key, rawStyleJson, styleUrl, options = {}) {
-  if (key !== 'vector-territory') {
+  const config = maplibreBasemapConfig(key)
+
+  if (config.styleKind === 'shortbread') {
+    return normalizeShortbreadVectorStyleForMapLibre(rawStyleJson, key)
+  }
+
+  if (!isArcgisVectorBasemapKey(key)) {
     return styleUrl
   }
 
@@ -6750,7 +6844,7 @@ function createMaplibreDiagnosticStyle() {
     sources: {
       diagnosticShortbread: {
         type: 'vector',
-        tiles: ['https://vector.openstreetmap.org/shortbread_v1/{z}/{x}/{y}.mvt'],
+        tiles: vectorBasemapResources.shortbread.tiles,
         minzoom: 0,
         maxzoom: 14,
       },
@@ -6920,7 +7014,7 @@ async function activateMaplibreBasemap(key, options = {}, requestId = beginBasem
     try {
       mapStyle = prepareMaplibreStyleForBasemap(key, rawStyleJson, styleUrl)
     } catch (error) {
-      if (key !== 'vector-territory') {
+      if (!isArcgisVectorBasemapKey(key)) {
         throw error
       }
 
@@ -6937,7 +7031,7 @@ async function activateMaplibreBasemap(key, options = {}, requestId = beginBasem
     clearMaplibreEventHandlers('new basemap request')
 
     const switchToMinimalTerritoryStyle = (reason, detail = {}) => {
-      if (key !== 'vector-territory'
+      if (!isArcgisVectorBasemapKey(key)
         || usingTerritoryMinimalStyle
         || !maplibreInstance
         || serial !== maplibreLoadSerial
@@ -7195,7 +7289,7 @@ async function activateMaplibreBasemap(key, options = {}, requestId = beginBasem
     try {
       createAndBindMaplibreMap(mapStyle)
     } catch (error) {
-      if (key === 'vector-territory' && rawStyleJson && !usingTerritoryMinimalStyle) {
+      if (isArcgisVectorBasemapKey(key) && rawStyleJson && !usingTerritoryMinimalStyle) {
         territoryDebugWarn('normalized territory constructor failed, trying minimal territory style', { error })
         usingTerritoryMinimalStyle = true
         sawStyleData = false
