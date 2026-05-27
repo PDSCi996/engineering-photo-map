@@ -164,7 +164,7 @@ services:
   # VITE_ALLOWED_HOSTS 是前端开发服务允许访问的 Host 列表。
   # ==========================================================
   frontend:
-    image: ghcr.io/pdsci996/engineering-photo-map-frontend:${IMAGE_TAG}
+    image: ghcr.io/pdsci996/engineering-photo-map-frontend:${IMAGE_TAG:-latest}
     restart: unless-stopped
     depends_on:
       api:
@@ -175,7 +175,7 @@ services:
       VITE_MAX_UPLOAD_FILES: ${VITE_MAX_UPLOAD_FILES} # 前端批量上传文件数量限制。
       VITE_UPLOAD_CONCURRENCY: ${VITE_UPLOAD_CONCURRENCY} # 前端上传并发数。
     ports:
-      - "${FRONTEND_PORT}:5173" # FRONTEND_PORT 是群晖宿主机映射端口，frontend 容器内部端口固定为 5173。
+      - "${FRONTEND_PORT:-35173}:5173" # FRONTEND_PORT 是群晖宿主机映射端口，frontend 容器内部端口固定为 5173。
 
 # ============================================================
 # 固定 Docker 网络地址
