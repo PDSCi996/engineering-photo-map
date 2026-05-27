@@ -157,6 +157,7 @@ let previewWheelLastAt = 0
 let markerLabelDragState = null
 let markerLabelSuppressNextClick = false
 let markerLabelViewportDblClickHandler = null
+let markerLabelViewportPressHandlers = []
 
 const manualGpsAsset = ref(null)
 const manualGpsDraft = ref(null)
@@ -2670,7 +2671,12 @@ function eventPixelFromBrowserEvent(event) {
     return null
   }
 
-  return [event.clientX - rect.left, event.clientY - rect.top]
+  const pointer = event.touches?.[0] || event.changedTouches?.[0] || event
+  if (!Number.isFinite(pointer.clientX) || !Number.isFinite(pointer.clientY)) {
+    return null
+  }
+
+  return [pointer.clientX - rect.left, pointer.clientY - rect.top]
 }
 
 function applyManualLabelDragOffset(feature, offset) {
@@ -2689,23 +2695,50 @@ function applyManualLabelDragOffset(feature, offset) {
   feature.changed()
 }
 
+function stopMarkerLabelPointerEvent(event) {
+  if (!event) {
+    return
+  }
+
+  if (event.cancelable !== false) {
+    event.preventDefault?.()
+  }
+  event.stopPropagation?.()
+  event.stopImmediatePropagation?.()
+}
+
 function suspendMapDragPanForLabelDrag() {
-  const suspended = []
+  const suspended = {
+    openLayersInteractions: [],
+    maplibreDragPanWasEnabled: false,
+  }
   try {
     mapInstance?.getInteractions?.()?.forEach((interaction) => {
       const name = interaction?.constructor?.name || ''
       if (name === 'DragPan' && interaction.getActive?.()) {
-        suspended.push(interaction)
+        suspended.openLayersInteractions.push(interaction)
         interaction.setActive(false)
       }
     })
   } catch {
     // If interaction inspection fails, pointer event prevention still protects the drag.
   }
+
+  try {
+    const dragPan = maplibreInstance?.dragPan
+    suspended.maplibreDragPanWasEnabled = Boolean(dragPan?.isEnabled?.())
+    if (suspended.maplibreDragPanWasEnabled) {
+      dragPan.disable?.()
+    }
+  } catch {
+    // MapLibre is only a basemap layer; pointer isolation is enough if dragPan is unavailable.
+  }
+
   return suspended
 }
 
-function restoreMapDragPanForLabelDrag(interactions = []) {
+function restoreMapDragPanForLabelDrag(state = {}) {
+  const interactions = Array.isArray(state) ? state : state.openLayersInteractions || []
   interactions.forEach((interaction) => {
     try {
       interaction?.setActive?.(true)
@@ -2713,6 +2746,14 @@ function restoreMapDragPanForLabelDrag(interactions = []) {
       // Ignore stale OpenLayers interactions.
     }
   })
+
+  if (!Array.isArray(state) && state.maplibreDragPanWasEnabled) {
+    try {
+      maplibreInstance?.dragPan?.enable?.()
+    } catch {
+      // Ignore stale MapLibre instances.
+    }
+  }
 }
 
 function setMarkerLabelManualOffset(labelKey, offset) {
@@ -2793,12 +2834,18 @@ function stopMarkerLabelDrag({ save = false } = {}) {
   window.removeEventListener('pointermove', handleMarkerLabelDragMove)
   window.removeEventListener('pointerup', handleMarkerLabelDragEnd)
   window.removeEventListener('pointercancel', handleMarkerLabelDragCancel)
+  window.removeEventListener('mousemove', handleMarkerLabelDragMove)
+  window.removeEventListener('mouseup', handleMarkerLabelDragEnd)
+  window.removeEventListener('touchmove', handleMarkerLabelDragMove)
+  window.removeEventListener('touchend', handleMarkerLabelDragEnd)
+  window.removeEventListener('touchcancel', handleMarkerLabelDragCancel)
+  window.removeEventListener('blur', handleMarkerLabelDragCancel)
 
   state.feature?.set?.('marker_label_dragging', false, true)
   if (state.feature) {
     state.feature.changed()
   }
-  restoreMapDragPanForLabelDrag(state.dragInteractions)
+  restoreMapDragPanForLabelDrag(state.dragPanState || state.dragInteractions)
 
   markerLabelDragState = null
 
@@ -2816,8 +2863,15 @@ function handleMarkerLabelDragMove(event) {
     return
   }
 
-  event.preventDefault?.()
-  event.stopPropagation?.()
+  if (
+    Number.isFinite(event.pointerId)
+    && Number.isFinite(markerLabelDragState.pointerId)
+    && event.pointerId !== markerLabelDragState.pointerId
+  ) {
+    return
+  }
+
+  stopMarkerLabelPointerEvent(event)
   const pixel = eventPixelFromBrowserEvent(event)
   if (!pixel) {
     return
@@ -2839,34 +2893,31 @@ function handleMarkerLabelDragMove(event) {
 }
 
 function handleMarkerLabelDragEnd(event) {
-  event?.preventDefault?.()
-  event?.stopPropagation?.()
+  stopMarkerLabelPointerEvent(event)
   stopMarkerLabelDrag({ save: true })
 }
 
 function handleMarkerLabelDragCancel(event) {
-  event?.preventDefault?.()
-  event?.stopPropagation?.()
+  stopMarkerLabelPointerEvent(event)
   stopMarkerLabelDrag({ save: false })
 }
 
-function startMarkerLabelDrag(mapEvent, hit) {
-  if (!markerLabelManualOptions.value.enabled || !hit?.labelKey || !hit.feature) {
+function startMarkerLabelDragFromBrowserEvent(originalEvent, pixel, hit) {
+  if (!markerLabelManualOptions.value.enabled || !hit?.labelKey || !hit.feature || !Array.isArray(pixel)) {
     return false
   }
 
-  const originalEvent = mapEvent.originalEvent
-  originalEvent?.preventDefault?.()
-  originalEvent?.stopPropagation?.()
+  stopMarkerLabelPointerEvent(originalEvent)
 
   markerLabelDragState = {
     labelKey: hit.labelKey,
     feature: hit.feature,
-    startPixel: [...mapEvent.pixel],
+    startPixel: [...pixel],
     startOffset: { ...hit.offset },
     currentOffset: { ...hit.offset },
     hasMoved: false,
-    dragInteractions: suspendMapDragPanForLabelDrag(),
+    pointerId: Number.isFinite(originalEvent?.pointerId) ? originalEvent.pointerId : null,
+    dragPanState: suspendMapDragPanForLabelDrag(),
   }
   markerLabelSuppressNextClick = true
   hit.feature.set('marker_label_dragging', true, true)
@@ -2876,7 +2927,17 @@ function startMarkerLabelDrag(mapEvent, hit) {
   window.addEventListener('pointermove', handleMarkerLabelDragMove, { passive: false })
   window.addEventListener('pointerup', handleMarkerLabelDragEnd, { passive: false })
   window.addEventListener('pointercancel', handleMarkerLabelDragCancel, { passive: false })
+  window.addEventListener('mousemove', handleMarkerLabelDragMove, { passive: false })
+  window.addEventListener('mouseup', handleMarkerLabelDragEnd, { passive: false })
+  window.addEventListener('touchmove', handleMarkerLabelDragMove, { passive: false })
+  window.addEventListener('touchend', handleMarkerLabelDragEnd, { passive: false })
+  window.addEventListener('touchcancel', handleMarkerLabelDragCancel, { passive: false })
+  window.addEventListener('blur', handleMarkerLabelDragCancel)
   return true
+}
+
+function startMarkerLabelDrag(mapEvent, hit) {
+  return startMarkerLabelDragFromBrowserEvent(mapEvent.originalEvent, mapEvent.pixel, hit)
 }
 
 function resetMarkerLabelManualOffsetFromEvent(mapEvent) {
@@ -2912,6 +2973,43 @@ function resetMarkerLabelManualOffsetFromBrowserEvent(event) {
   clearMarkerLabelManualOffset(hit.labelKey)
   markerLabelSuppressNextClick = true
   return true
+}
+
+function handleMarkerLabelViewportPress(event) {
+  if (!markerLabelManualOptions.value.enabled || manualGpsAsset.value || !mapInstance) {
+    return
+  }
+
+  if (markerLabelDragState) {
+    stopMarkerLabelPointerEvent(event)
+    return
+  }
+
+  if (typeof window !== 'undefined' && window.PointerEvent && event.type !== 'pointerdown') {
+    return
+  }
+
+  const pixel = eventPixelFromBrowserEvent(event)
+  const hit = markerLabelHitAtPixel(pixel)
+  if (!hit) {
+    return
+  }
+
+  startMarkerLabelDragFromBrowserEvent(event, pixel, hit)
+}
+
+function removeMarkerLabelViewportPressHandlers() {
+  if (markerLabelViewportPressHandlers.length === 0) {
+    return
+  }
+
+  const viewport = mapInstance?.getViewport?.()
+  if (viewport) {
+    markerLabelViewportPressHandlers.forEach(([type, handler]) => {
+      viewport.removeEventListener(type, handler, true)
+    })
+  }
+  markerLabelViewportPressHandlers = []
 }
 
 function printMapMarkerRenderStats() {
@@ -3309,6 +3407,17 @@ function setupMapClickHandler() {
       resetMarkerLabelManualOffsetFromBrowserEvent(event)
     }
     viewport.addEventListener('dblclick', markerLabelViewportDblClickHandler, true)
+  }
+
+  if (viewport && markerLabelViewportPressHandlers.length === 0) {
+    markerLabelViewportPressHandlers = [
+      ['pointerdown', handleMarkerLabelViewportPress],
+      ['mousedown', handleMarkerLabelViewportPress],
+      ['touchstart', handleMarkerLabelViewportPress],
+    ]
+    markerLabelViewportPressHandlers.forEach(([type, handler]) => {
+      viewport.addEventListener(type, handler, { capture: true, passive: false })
+    })
   }
 
   mapInstance.on('singleclick', async (event) => {
@@ -10034,6 +10143,7 @@ onBeforeUnmount(() => {
     mapInstance.getViewport().removeEventListener('dblclick', markerLabelViewportDblClickHandler, true)
     markerLabelViewportDblClickHandler = null
   }
+  removeMarkerLabelViewportPressHandlers()
 
   if (mapClusterSource) {
     mapClusterSource.clear()
