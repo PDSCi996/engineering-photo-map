@@ -19,7 +19,8 @@ import ScaleLine from 'ol/control/ScaleLine'
 import { unByKey } from 'ol/Observable'
 
 const APP_VERSION = '0.3.27'
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
+const API_BASE = '/api'
+const MEDIA_BASE = ''
 const SINGLE_ASSET_FOCUS_ZOOM = 17
 const REMARK_DIALOG_STORAGE_KEY = 'photo-map-remark-dialog-position'
 const ASSET_OPERATION_RECORDS_STORAGE_KEY = 'photo-map-asset-operation-records'
@@ -29,6 +30,20 @@ const PRINT_MAP_SCALE_DEFAULT = 4
 const REMARK_DIALOG_MARGIN = 8
 const REMARK_DIALOG_MIN_TOP = 88
 const REMARK_DIALOG_DEFAULT_WIDTH = 480
+
+function apiUrl(path = '') {
+  const normalizedPath = String(path || '')
+  if (!normalizedPath || normalizedPath === '/') {
+    return API_BASE
+  }
+  if (normalizedPath.startsWith('/api/')) {
+    return normalizedPath
+  }
+  if (normalizedPath === '/api') {
+    return API_BASE
+  }
+  return `${API_BASE}${normalizedPath.startsWith('/') ? normalizedPath : `/${normalizedPath}`}`
+}
 
 const currentRoute = ref(window.location.hash || '#/')
 
@@ -3538,7 +3553,7 @@ async function scrollToHighlightedProject() {
 }
 
 async function fetchMapAssetsForProject(projectId) {
-  const response = await fetch(`${API_BASE}/api/projects/${projectId}/map-assets`)
+  const response = await fetch(`${API_BASE}/projects/${projectId}/map-assets`)
 
   if (!response.ok) {
     const text = await response.text()
@@ -3742,7 +3757,7 @@ function currentProjectExportBaseUrl() {
     return ''
   }
 
-  return `${API_BASE}/api/projects/${currentProjectId.value}/exports`
+  return `${API_BASE}/projects/${currentProjectId.value}/exports`
 }
 
 function safeFilenamePart(value, fallback = '项目') {
@@ -7480,14 +7495,14 @@ function mediaUrl(value) {
   }
 
   if (text.startsWith('/media/')) {
-    return `${API_BASE}${text}`
+    return `${MEDIA_BASE}${text}`
   }
 
   if (text.startsWith('media/')) {
-    return `${API_BASE}/${text}`
+    return `${MEDIA_BASE}/${text}`
   }
 
-  return `${API_BASE}/media/${text}`
+  return `${MEDIA_BASE}/media/${text}`
 }
 
 function openMedia(value) {
@@ -7744,7 +7759,7 @@ async function saveAssetRemark() {
   remarkMessage.value = ''
 
   try {
-    const response = await fetch(`${API_BASE}/api/assets/${remarkAsset.value.id}`, {
+    const response = await fetch(`${API_BASE}/assets/${remarkAsset.value.id}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -7838,7 +7853,7 @@ async function softDeleteAsset() {
   assetDeleteMessage.value = ''
 
   try {
-    const response = await fetch(`${API_BASE}/api/assets/${assetId}`, {
+    const response = await fetch(`${API_BASE}/assets/${assetId}`, {
       method: 'DELETE',
     })
 
@@ -7888,7 +7903,7 @@ async function loadAssetTrash() {
   assetTrashMessage.value = ''
 
   try {
-    const response = await fetch(`${API_BASE}/api/assets/trash`)
+    const response = await fetch(`${API_BASE}/assets/trash`)
 
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}))
@@ -7929,7 +7944,7 @@ async function restoreAssetFromTrash(asset) {
   assetTrashMessage.value = ''
 
   try {
-    const response = await fetch(`${API_BASE}/api/assets/${asset.id}/restore`, {
+    const response = await fetch(`${API_BASE}/assets/${asset.id}/restore`, {
       method: 'POST',
     })
 
@@ -7992,7 +8007,7 @@ async function purgeAssetFromTrash() {
   assetPurgeMessage.value = ''
 
   try {
-    const response = await fetch(`${API_BASE}/api/assets/${assetId}/purge`, {
+    const response = await fetch(`${API_BASE}/assets/${assetId}/purge`, {
       method: 'DELETE',
     })
 
@@ -8166,7 +8181,7 @@ async function moveAssetToProject() {
   assetMoveMessage.value = ''
 
   try {
-    const response = await fetch(`${API_BASE}/api/assets/${assetId}/move-project`, {
+    const response = await fetch(`${API_BASE}/assets/${assetId}/move-project`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -8567,7 +8582,7 @@ async function saveManualGps() {
       gps_status: 'valid',
     }
 
-    const response = await fetch(`${API_BASE}/api/projects/${currentProject.value.id}/assets/${manualGpsAsset.value.id}/gps`, {
+    const response = await fetch(`${API_BASE}/projects/${currentProject.value.id}/assets/${manualGpsAsset.value.id}/gps`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -8613,7 +8628,7 @@ async function saveManualGps() {
 
 async function loadProjects() {
   try {
-    const response = await fetch(`${API_BASE}/api/projects`)
+    const response = await fetch(`${API_BASE}/projects`)
 
     if (!response.ok) {
       throw new Error(`读取项目失败：HTTP ${response.status}`)
@@ -8661,7 +8676,7 @@ async function loadProjectTrash() {
   projectTrashLoading.value = true
 
   try {
-    const response = await fetch(`${API_BASE}/api/projects/trash`)
+    const response = await fetch(`${API_BASE}/projects/trash`)
 
     if (!response.ok) {
       throw new Error(`读取项目回收站失败：HTTP ${response.status}`)
@@ -8805,7 +8820,7 @@ async function createProject() {
       description: projectForm.value.description.trim(),
     }
 
-    const response = await fetch(`${API_BASE}/api/projects`, {
+    const response = await fetch(`${API_BASE}/projects`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -8874,7 +8889,7 @@ async function saveProjectEdit(project) {
   projectEditSaving.value = true
 
   try {
-    const response = await fetch(`${API_BASE}/api/projects/${project.id}`, {
+    const response = await fetch(`${API_BASE}/projects/${project.id}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -8927,7 +8942,7 @@ async function deleteProject(project) {
   projectDeleteRunning.value = true
 
   try {
-    const response = await fetch(`${API_BASE}/api/projects/${project.id}`, {
+    const response = await fetch(`${API_BASE}/projects/${project.id}`, {
       method: 'DELETE',
     })
 
@@ -8975,7 +8990,7 @@ async function restoreProject(project) {
   projectTrashActionRunning.value = true
 
   try {
-    const response = await fetch(`${API_BASE}/api/projects/${project.id}/restore`, {
+    const response = await fetch(`${API_BASE}/projects/${project.id}/restore`, {
       method: 'POST',
     })
 
@@ -9024,7 +9039,7 @@ async function hardDeleteProject(project) {
   projectTrashActionRunning.value = true
 
   try {
-    const response = await fetch(`${API_BASE}/api/projects/${project.id}/hard`, {
+    const response = await fetch(`${API_BASE}/projects/${project.id}/hard`, {
       method: 'DELETE',
     })
 
@@ -9081,7 +9096,7 @@ async function setCurrentProject(project) {
 }
 
 async function fetchAssetsForProject(projectId) {
-  const response = await fetch(`${API_BASE}/api/projects/${projectId}/assets`)
+  const response = await fetch(`${API_BASE}/projects/${projectId}/assets`)
 
   if (!response.ok) {
     throw new Error(`读取照片列表失败：HTTP ${response.status}`)
@@ -9218,7 +9233,7 @@ async function uploadPhotos() {
       formData.append('file', file)
     }
 
-    const response = await fetch(`${API_BASE}/api/projects/${uploadProjectId}/assets/upload`, {
+    const response = await fetch(`${API_BASE}/projects/${uploadProjectId}/assets/upload`, {
       method: 'POST',
       body: formData,
     })
@@ -9283,7 +9298,7 @@ function taskQueryParams() {
 async function refreshTasks() {
   try {
     const query = taskQueryParams()
-    const url = query ? `${API_BASE}/api/tasks?${query}` : `${API_BASE}/api/tasks`
+    const url = query ? `${API_BASE}/tasks?${query}` : `${API_BASE}/tasks`
 
     const response = await fetch(url)
 
@@ -9313,7 +9328,7 @@ async function refreshTaskSummary() {
     }
 
     const query = params.toString()
-    const url = query ? `${API_BASE}/api/tasks/summary?${query}` : `${API_BASE}/api/tasks/summary`
+    const url = query ? `${API_BASE}/tasks/summary?${query}` : `${API_BASE}/tasks/summary`
 
     const response = await fetch(url)
 
@@ -9417,7 +9432,7 @@ async function runSmartPollingTick(forceRefreshAssets = false) {
 }
 
 async function getTaskById(taskId) {
-  const response = await fetch(`${API_BASE}/api/tasks/${taskId}`)
+  const response = await fetch(`${API_BASE}/tasks/${taskId}`)
 
   if (!response.ok) {
     throw new Error(`查询任务失败：HTTP ${response.status}`)
@@ -9742,7 +9757,7 @@ async function runOneDiagnostic(check) {
   const timer = setTimeout(() => controller.abort(), 15000)
 
   try {
-    const response = await fetch(`${API_BASE}${check.path}`, {
+    const response = await fetch(apiUrl(check.path), {
       method: check.method || 'GET',
       signal: controller.signal,
     })
