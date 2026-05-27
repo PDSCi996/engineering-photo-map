@@ -3615,6 +3615,44 @@ function refreshMapSize() {
   }, 120)
 }
 
+function refreshMapAfterPageResume(reason = 'page-resume') {
+  const refresh = (step) => {
+    try {
+      mapInstance?.updateSize?.()
+      mapInstance?.renderSync?.()
+      mapInstance?.render?.()
+    } catch (error) {
+      console.warn('[MapResume] OpenLayers updateSize/render failed', error)
+    }
+
+    try {
+      maplibreInstance?.resize?.()
+      scheduleMaplibreSync(`page-resume-${reason}-${step}`)
+      maplibreInstance?.triggerRepaint?.()
+    } catch (error) {
+      console.warn('[MapResume] MapLibre resize/repaint failed', error)
+    }
+  }
+
+  requestAnimationFrame(() => refresh('raf'))
+  window.setTimeout(() => refresh('100ms'), 100)
+  window.setTimeout(() => refresh('500ms'), 500)
+}
+
+function handlePageVisibilityChange() {
+  if (!document.hidden) {
+    refreshMapAfterPageResume('visibilitychange')
+  }
+}
+
+function handlePageFocus() {
+  refreshMapAfterPageResume('focus')
+}
+
+function handlePageShow() {
+  refreshMapAfterPageResume('pageshow')
+}
+
 function refreshMapSizeSoon() {
   nextTick(() => {
     refreshMapSize()
@@ -9955,6 +9993,9 @@ onMounted(async () => {
   syncRoute()
   window.addEventListener('hashchange', syncRoute)
   window.addEventListener('resize', handleWindowResize)
+  document.addEventListener('visibilitychange', handlePageVisibilityChange)
+  window.addEventListener('focus', handlePageFocus)
+  window.addEventListener('pageshow', handlePageShow)
   handleWindowResize()
   initMap()
   await loadProjects()
@@ -9972,6 +10013,9 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('hashchange', syncRoute)
   window.removeEventListener('resize', handleWindowResize)
+  document.removeEventListener('visibilitychange', handlePageVisibilityChange)
+  window.removeEventListener('focus', handlePageFocus)
+  window.removeEventListener('pageshow', handlePageShow)
   stopSidebarResize()
   stopRemarkDialogDrag()
   stopMarkerLabelDrag({ save: false })
