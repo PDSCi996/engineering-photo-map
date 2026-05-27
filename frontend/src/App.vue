@@ -10854,6 +10854,9 @@ onBeforeUnmount(() => {
                   </strong>
                   <span>{{ item.note }}</span>
                 </button>
+              </div>
+
+              <div v-else-if="mapUiPanel === 'legend'" class="osm-panel-body legend-list">
                 <section class="map-marker-label-settings" aria-label="点位标签设置">
                   <div class="map-marker-label-heading">
                     <strong>点位标签</strong>
@@ -10904,12 +10907,6 @@ onBeforeUnmount(() => {
                     <span>显示浅色背景</span>
                   </label>
                 </section>
-              </div>
-
-              <div v-else-if="mapUiPanel === 'legend'" class="osm-panel-body legend-list">
-                <p><span class="legend-pin blue"></span>普通照片点位</p>
-                <p><span class="legend-pin orange"></span>当前选中照片 / 手工补点临时点</p>
-                <p><span class="legend-pin numbered">3</span>聚合点位 / 重合点位</p>
                 <section class="map-marker-cluster-settings" aria-label="点位聚合设置">
                   <div class="map-marker-label-heading">
                     <strong>点位聚合</strong>
