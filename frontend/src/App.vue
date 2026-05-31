@@ -287,6 +287,7 @@ const MARKER_LABEL_MANUAL_ENABLED_STORAGE_KEY = 'photoMap.markerLabelManual.enab
 const MARKER_LABEL_MANUAL_OFFSETS_STORAGE_KEY = 'photoMapLabelManualOffsets'
 
 const POINT_MARKER_STYLE_STORAGE_KEY = 'photo-map-point-marker-style'
+const PROJECT_NUMBERING_SETTINGS_STORAGE_KEY = 'photoMapProjectNumberingSettings'
 
 // 点位标签用于主地图交互层，打印预览通过当前地图截图同步呈现。
 const markerLabelModeOptions = [
@@ -388,6 +389,22 @@ const pointMarkerStyleOptions = [
   { value: 'pin', label: '指针' },
   { value: 'dot', label: '小圆点' },
 ]
+
+const projectNumberingModeOptions = [
+  { value: 'keep', label: '保持当前编号' },
+  { value: 'direction', label: '方向自动编号' },
+  { value: 'manual', label: '手工点击编号' },
+  { value: 'road', label: '沿道路方向编号' },
+]
+
+const projectNumberingDirectionOptions = [
+  { value: 'south-to-north', label: '从南到北' },
+  { value: 'north-to-south', label: '从北到南' },
+  { value: 'west-to-east', label: '从西到东' },
+  { value: 'east-to-west', label: '从东到西' },
+]
+
+const projectNumberingDigitOptions = [2, 3, 4]
 
 function storedOptionValue(key, options, fallback) {
   try {
@@ -551,6 +568,10 @@ const markerLabelManualOptions = ref({
 const markerLabelManualOffsets = ref(loadMarkerLabelManualOffsets())
 
 const pointMarkerStyle = ref(storedOptionValue(POINT_MARKER_STYLE_STORAGE_KEY, pointMarkerStyleOptions, 'pin'))
+const projectNumberingSettings = ref(loadProjectNumberingSettings())
+const projectNumberingSelectedProjectId = ref(null)
+const projectNumberingDraft = ref(defaultProjectNumberingSettings())
+const projectNumberingMessage = ref('')
 
 const markerClusterStatusText = computed(() => {
   return markerClusterOptions.value.enabled ? `开启 / ${markerClusterOptions.value.radiusMeters}米` : '关闭'
@@ -874,6 +895,206 @@ function projectPhotoCount(project) {
 function projectTaskCount(project) {
   return Number(project?.task_count || 0)
 }
+
+function defaultProjectNumberingSettings() {
+  return {
+    mode: 'keep',
+    direction: 'south-to-north',
+    startNumber: 1,
+    digits: 3,
+  }
+}
+
+function normalizeProjectNumberingSettings(value = {}) {
+  const defaults = defaultProjectNumberingSettings()
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const mode = projectNumberingModeOptions.some((option) => option.value === source.mode) ? source.mode : defaults.mode
+  const direction = projectNumberingDirectionOptions.some((option) => option.value === source.direction)
+    ? source.direction
+    : defaults.direction
+  const startNumber = Math.max(1, Math.floor(Number(source.startNumber || defaults.startNumber)))
+  const digits = projectNumberingDigitOptions.includes(Number(source.digits)) ? Number(source.digits) : defaults.digits
+
+  return {
+    mode,
+    direction,
+    startNumber,
+    digits,
+  }
+}
+
+function projectNumberingKey(projectId) {
+  const numericId = Number(projectId)
+  return Number.isFinite(numericId) && numericId > 0 ? String(numericId) : ''
+}
+
+function loadProjectNumberingSettings() {
+  try {
+    const rawValue = window.localStorage.getItem(PROJECT_NUMBERING_SETTINGS_STORAGE_KEY)
+    if (!rawValue) {
+      return {}
+    }
+
+    const parsed = JSON.parse(rawValue)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {}
+    }
+
+    return Object.fromEntries(Object.entries(parsed).map(([key, value]) => {
+      const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+      return [
+        key,
+        {
+          ...normalizeProjectNumberingSettings(source),
+          updatedAt: typeof source.updatedAt === 'string' ? source.updatedAt : undefined,
+        },
+      ]
+    }))
+  } catch {
+    return {}
+  }
+}
+
+function saveProjectNumberingSettings(settings = projectNumberingSettings.value) {
+  try {
+    window.localStorage.setItem(PROJECT_NUMBERING_SETTINGS_STORAGE_KEY, JSON.stringify(settings || {}))
+  } catch {
+    // Numbering drafts are local UI state only; storage failures should not affect map use.
+  }
+}
+
+function projectNumberingSettingsForProject(projectId) {
+  const key = projectNumberingKey(projectId)
+  return normalizeProjectNumberingSettings(key ? projectNumberingSettings.value?.[key] : null)
+}
+
+function loadProjectNumberingDraft(projectId) {
+  projectNumberingSettings.value = loadProjectNumberingSettings()
+  projectNumberingSelectedProjectId.value = Number(projectId) || null
+  projectNumberingDraft.value = {
+    ...projectNumberingSettingsForProject(projectId),
+  }
+  projectNumberingMessage.value = ''
+}
+
+function preferredProjectNumberingProjectId() {
+  const currentId = Number(currentProject.value?.id)
+  if (currentId && projects.value.some((project) => Number(project.id) === currentId)) {
+    return currentId
+  }
+
+  return projects.value[0]?.id ?? null
+}
+
+function ensureProjectNumberingProject(preferCurrent = false) {
+  if (projects.value.length === 0) {
+    projectNumberingSelectedProjectId.value = null
+    projectNumberingDraft.value = defaultProjectNumberingSettings()
+    return
+  }
+
+  const preferredId = preferredProjectNumberingProjectId()
+  if (preferCurrent && preferredId) {
+    const selectedId = Number(projectNumberingSelectedProjectId.value)
+    if (selectedId !== Number(preferredId)) {
+      loadProjectNumberingDraft(preferredId)
+    }
+    return
+  }
+
+  const selectedId = Number(projectNumberingSelectedProjectId.value)
+  const selectedStillExists = selectedId && projects.value.some((project) => Number(project.id) === selectedId)
+  if (selectedStillExists) {
+    return
+  }
+
+  loadProjectNumberingDraft(preferredId)
+}
+
+function changeProjectNumberingProject(projectId) {
+  loadProjectNumberingDraft(projectId)
+}
+
+function saveProjectNumberingDraft() {
+  const key = projectNumberingKey(projectNumberingSelectedProjectId.value)
+  if (!key) {
+    projectNumberingMessage.value = '暂无可保存的项目。'
+    return
+  }
+
+  const nextSettings = {
+    ...loadProjectNumberingSettings(),
+    [key]: {
+      ...normalizeProjectNumberingSettings(projectNumberingDraft.value),
+      updatedAt: new Date().toISOString(),
+    },
+  }
+  projectNumberingSettings.value = nextSettings
+  saveProjectNumberingSettings(nextSettings)
+  projectNumberingDraft.value = {
+    ...projectNumberingSettingsForProject(projectNumberingSelectedProjectId.value),
+  }
+  projectNumberingMessage.value = '当前项目点位编号设置草稿已保存到本机浏览器。'
+}
+
+function resetCurrentProjectNumberingDraft() {
+  const key = projectNumberingKey(projectNumberingSelectedProjectId.value)
+  if (!key) {
+    projectNumberingMessage.value = '暂无可恢复的项目。'
+    return
+  }
+
+  const nextSettings = { ...loadProjectNumberingSettings() }
+  delete nextSettings[key]
+  projectNumberingSettings.value = nextSettings
+  saveProjectNumberingSettings(nextSettings)
+  projectNumberingDraft.value = {
+    ...defaultProjectNumberingSettings(),
+  }
+  projectNumberingMessage.value = '已恢复当前项目原始编号设置草稿。'
+}
+
+function showProjectNumberingPlaceholder(message) {
+  projectNumberingMessage.value = message
+}
+
+const projectNumberingProjectOptions = computed(() => photoProjectOptions.value)
+
+const projectNumberingProject = computed(() => {
+  const selectedId = Number(projectNumberingSelectedProjectId.value)
+  return projectNumberingProjectOptions.value.find((project) => Number(project.id) === selectedId) || null
+})
+
+const projectNumberingPhotoCountText = computed(() => {
+  return projectNumberingProject.value ? `${projectPhotoCount(projectNumberingProject.value)} 张` : '暂无项目'
+})
+
+const projectNumberingGpsCountText = computed(() => {
+  const projectId = Number(projectNumberingSelectedProjectId.value)
+  if (!projectId) {
+    return '--'
+  }
+
+  const projectMapAssets = mapAssets.value.filter((asset) => Number(assetProjectId(asset)) === projectId)
+  if (projectMapAssets.length === 0) {
+    return '--'
+  }
+
+  return `${projectMapAssets.filter((asset) => isValidMapAsset(asset)).length} 张`
+})
+
+const projectNumberingCurrentModeText = computed(() => {
+  return projectNumberingModeOptions.find((option) => option.value === projectNumberingDraft.value.mode)?.label || '保持当前编号'
+})
+
+const projectNumberingExampleNumbers = computed(() => {
+  const startNumber = Math.max(1, Math.floor(Number(projectNumberingDraft.value.startNumber || 1)))
+  const digits = projectNumberingDigitOptions.includes(Number(projectNumberingDraft.value.digits))
+    ? Number(projectNumberingDraft.value.digits)
+    : 3
+
+  return [0, 1, 2].map((step) => String(startNumber + step).padStart(digits, '0')).join('、')
+})
 
 function photoProjectOptionLabel(project) {
   const name = project?.name || `项目 ${project?.id || '-'}`
@@ -8477,6 +8698,14 @@ watch(pointMarkerStyle, (value) => {
   }
 })
 
+watch(projects, () => {
+  ensureProjectNumberingProject()
+}, { immediate: true })
+
+watch(currentProject, () => {
+  ensureProjectNumberingProject(true)
+})
+
 function selectAsset(asset) {
   selectedAssetId.value = asset?.id ?? null
   refreshMarkerStyles()
@@ -11350,6 +11579,143 @@ onBeforeUnmount(() => {
                   <p class="panel-muted">当前样式：{{ pointMarkerStyleText }}</p>
                 </section>
                 <p class="panel-muted">后续版本可继续增加道路、管网、井盖、施工范围等图层图例。</p>
+                <section class="map-point-numbering-settings" aria-label="点位编号设置">
+                  <div class="map-marker-label-heading">
+                    <strong>点位编号设置</strong>
+                    <span>本阶段只保存编号草稿，不改变地图点位编号显示。</span>
+                  </div>
+
+                  <label class="map-marker-label-row">
+                    <span>当前项目</span>
+                    <select
+                      :value="projectNumberingSelectedProjectId || ''"
+                      :disabled="projectNumberingProjectOptions.length === 0"
+                      @change="changeProjectNumberingProject($event.target.value)"
+                    >
+                      <option v-if="projectNumberingProjectOptions.length === 0" value="">暂无项目</option>
+                      <option
+                        v-for="project in projectNumberingProjectOptions"
+                        :key="project.id"
+                        :value="project.id"
+                      >
+                        {{ photoProjectOptionLabel(project) }}
+                      </option>
+                    </select>
+                  </label>
+
+                  <div class="map-point-numbering-status">
+                    <p><strong>照片数量：</strong>{{ projectNumberingPhotoCountText }}</p>
+                    <p><strong>有 GPS：</strong>{{ projectNumberingGpsCountText }}</p>
+                    <p><strong>当前编号模式：</strong>{{ projectNumberingCurrentModeText }}</p>
+                  </div>
+
+                  <div class="map-point-numbering-mode-list">
+                    <label
+                      v-for="option in projectNumberingModeOptions"
+                      :key="option.value"
+                    >
+                      <input
+                        v-model="projectNumberingDraft.mode"
+                        type="radio"
+                        :value="option.value"
+                        :disabled="!projectNumberingProject"
+                      />
+                      <span>{{ option.label }}</span>
+                    </label>
+                  </div>
+
+                  <p v-if="projectNumberingDraft.mode === 'keep'" class="panel-muted">保持当前编号：不重新排序，沿用当前系统已有编号。</p>
+                  <p v-else-if="projectNumberingDraft.mode === 'direction'" class="panel-muted">方向自动编号：本轮只保存设置草稿，下一阶段再启用排序。</p>
+                  <p v-else-if="projectNumberingDraft.mode === 'manual'" class="panel-muted">手工点击编号：本轮只做 UI，占位功能后续启用。</p>
+                  <p v-else class="panel-muted">沿道路方向编号：本轮只做 UI，占位功能后续启用。</p>
+
+                  <label class="map-marker-label-row">
+                    <span>排序方向</span>
+                    <select
+                      v-model="projectNumberingDraft.direction"
+                      :disabled="!projectNumberingProject || projectNumberingDraft.mode !== 'direction'"
+                    >
+                      <option
+                        v-for="option in projectNumberingDirectionOptions"
+                        :key="option.value"
+                        :value="option.value"
+                      >
+                        {{ option.label }}
+                      </option>
+                    </select>
+                  </label>
+
+                  <div class="map-point-numbering-format">
+                    <label class="map-marker-label-row">
+                      <span>起始编号</span>
+                      <input
+                        v-model.number="projectNumberingDraft.startNumber"
+                        type="number"
+                        min="1"
+                        step="1"
+                        :disabled="!projectNumberingProject"
+                      />
+                    </label>
+                    <label class="map-marker-label-row">
+                      <span>编号位数</span>
+                      <select v-model.number="projectNumberingDraft.digits" :disabled="!projectNumberingProject">
+                        <option
+                          v-for="digits in projectNumberingDigitOptions"
+                          :key="digits"
+                          :value="digits"
+                        >
+                          {{ digits }} 位
+                        </option>
+                      </select>
+                    </label>
+                    <p class="map-point-numbering-example">编号示例：{{ projectNumberingExampleNumbers }}</p>
+                  </div>
+
+                  <div v-if="projectNumberingDraft.mode === 'manual'" class="map-point-numbering-placeholder">
+                    <p>手工点击编号将在后续版本启用。后续可按顺序点击地图点位生成 001、002、003。</p>
+                    <div class="map-point-numbering-actions">
+                      <button type="button" class="light-btn small-btn" disabled>开始手工编号</button>
+                      <button type="button" class="light-btn small-btn" disabled>清除手工编号</button>
+                    </div>
+                  </div>
+
+                  <div v-if="projectNumberingDraft.mode === 'road'" class="map-point-numbering-placeholder">
+                    <p>沿道路方向编号将在后续版本启用。后续可选择起点和终点，按道路方向自动排序编号。</p>
+                    <div class="map-point-numbering-actions">
+                      <button type="button" class="light-btn small-btn" disabled>选择起点</button>
+                      <button type="button" class="light-btn small-btn" disabled>选择终点</button>
+                      <button type="button" class="light-btn small-btn" disabled>清除起终点</button>
+                    </div>
+                  </div>
+
+                  <div class="map-point-numbering-actions">
+                    <button
+                      type="button"
+                      class="light-btn small-btn"
+                      :disabled="!projectNumberingProject"
+                      @click="showProjectNumberingPlaceholder('编号预览将在下一阶段启用。')"
+                    >
+                      预览编号
+                    </button>
+                    <button
+                      type="button"
+                      class="primary-btn small-btn"
+                      :disabled="!projectNumberingProject"
+                      @click="saveProjectNumberingDraft"
+                    >
+                      应用编号
+                    </button>
+                    <button
+                      type="button"
+                      class="light-btn danger-text-btn small-btn"
+                      :disabled="!projectNumberingProject"
+                      @click="resetCurrentProjectNumberingDraft"
+                    >
+                      恢复当前项目原始编号
+                    </button>
+                  </div>
+                  <p v-if="projectNumberingMessage" class="map-point-numbering-message">{{ projectNumberingMessage }}</p>
+                </section>
               </div>
 
               <div v-else-if="mapUiPanel === 'share'" class="osm-panel-body">
