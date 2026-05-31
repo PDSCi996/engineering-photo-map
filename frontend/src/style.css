@@ -2563,6 +2563,7 @@ select:focus {
 .legend-list .map-point-numbering-status p,
 .legend-list .map-point-numbering-placeholder p,
 .legend-list .map-point-numbering-message,
+.legend-list .map-point-numbering-preview p,
 .legend-list .map-point-numbering-example {
   display: block;
   margin: 0;
@@ -2635,6 +2636,60 @@ select:focus {
   flex: 1 1 92px;
   min-height: 30px;
   justify-content: center;
+}
+
+.map-point-numbering-preview {
+  margin-top: 10px;
+  padding: 8px;
+  border: 1px solid #dbeafe;
+  border-radius: 7px;
+  background: #f8fbff;
+}
+
+.map-point-numbering-preview-empty {
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.map-point-numbering-preview-list {
+  display: grid;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.map-point-numbering-preview-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 5px;
+  border-radius: 5px;
+  color: #334155;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.map-point-numbering-preview-row span:nth-child(2) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-point-numbering-preview-row strong {
+  color: #1d4ed8;
+  text-align: right;
+}
+
+.map-point-numbering-preview-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #eaf2ff;
+  color: #1e3a8a;
+  font-weight: 700;
 }
 
 .map-point-numbering-message {

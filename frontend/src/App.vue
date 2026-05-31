@@ -572,6 +572,8 @@ const projectNumberingSettings = ref(loadProjectNumberingSettings())
 const projectNumberingSelectedProjectId = ref(null)
 const projectNumberingDraft = ref(defaultProjectNumberingSettings())
 const projectNumberingMessage = ref('')
+const projectNumberingPreviewRows = ref([])
+const projectNumberingPreviewMessage = ref('')
 
 const markerClusterStatusText = computed(() => {
   return markerClusterOptions.value.enabled ? `开启 / ${markerClusterOptions.value.radiusMeters}米` : '关闭'
@@ -920,7 +922,18 @@ function normalizeProjectNumberingSettings(value = {}) {
     direction,
     startNumber,
     digits,
+    numberMap: normalizeProjectNumberingMap(source.numberMap),
   }
+}
+
+function normalizeProjectNumberingMap(value = {}) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {}
+  }
+
+  return Object.fromEntries(Object.entries(value)
+    .map(([key, number]) => [String(key || '').trim(), String(number || '').trim()])
+    .filter(([key, number]) => key && number))
 }
 
 function projectNumberingKey(projectId) {
@@ -968,6 +981,11 @@ function projectNumberingSettingsForProject(projectId) {
   return normalizeProjectNumberingSettings(key ? projectNumberingSettings.value?.[key] : null)
 }
 
+function clearProjectNumberingPreview() {
+  projectNumberingPreviewRows.value = []
+  projectNumberingPreviewMessage.value = ''
+}
+
 function loadProjectNumberingDraft(projectId) {
   projectNumberingSettings.value = loadProjectNumberingSettings()
   projectNumberingSelectedProjectId.value = Number(projectId) || null
@@ -975,6 +993,7 @@ function loadProjectNumberingDraft(projectId) {
     ...projectNumberingSettingsForProject(projectId),
   }
   projectNumberingMessage.value = ''
+  clearProjectNumberingPreview()
 }
 
 function preferredProjectNumberingProjectId() {
@@ -990,6 +1009,7 @@ function ensureProjectNumberingProject(preferCurrent = false) {
   if (projects.value.length === 0) {
     projectNumberingSelectedProjectId.value = null
     projectNumberingDraft.value = defaultProjectNumberingSettings()
+    clearProjectNumberingPreview()
     return
   }
 
@@ -1015,6 +1035,174 @@ function changeProjectNumberingProject(projectId) {
   loadProjectNumberingDraft(projectId)
 }
 
+function projectNumberingAssetKey(asset) {
+  return markerLabelAssetKey(asset)
+}
+
+function projectNumberingCurrentProjectAssets(projectId = projectNumberingSelectedProjectId.value) {
+  const numericProjectId = Number(projectId)
+  if (!numericProjectId) {
+    return []
+  }
+
+  return mapAssets.value.filter((asset) => {
+    return Number(assetProjectId(asset)) === numericProjectId && isValidMapAsset(asset)
+  })
+}
+
+function projectNumberingOriginalNumberMap(projectId = projectNumberingSelectedProjectId.value) {
+  const numericProjectId = Number(projectId)
+  const result = new globalThis.Map()
+  if (!numericProjectId) {
+    return result
+  }
+
+  for (const item of buildMapAssetMarkerItems(mapAssets.value || [])) {
+    const asset = item?.asset
+    if (!asset || Number(assetProjectId(asset)) !== numericProjectId) {
+      continue
+    }
+
+    const key = projectNumberingAssetKey(asset)
+    if (key) {
+      result.set(key, projectNumberingNumberForAsset(asset) || paddedMarkerNumber(item.projectSequenceIndex || item.mapLabelIndex || result.size + 1))
+    }
+  }
+
+  return result
+}
+
+function compareProjectNumberingAssets(left, right, direction = 'south-to-north') {
+  const leftLat = parseCoordinate(left?.latitude)
+  const rightLat = parseCoordinate(right?.latitude)
+  const leftLng = parseCoordinate(left?.longitude)
+  const rightLng = parseCoordinate(right?.longitude)
+  const epsilon = 0.0000001
+  const compareNumber = (a, b) => {
+    if (Math.abs(a - b) <= epsilon) {
+      return 0
+    }
+    return a - b
+  }
+  let primary = 0
+  let secondary = 0
+
+  switch (direction) {
+    case 'north-to-south':
+      primary = compareNumber(rightLat, leftLat)
+      secondary = compareNumber(leftLng, rightLng)
+      break
+    case 'west-to-east':
+      primary = compareNumber(leftLng, rightLng)
+      secondary = compareNumber(leftLat, rightLat)
+      break
+    case 'east-to-west':
+      primary = compareNumber(rightLng, leftLng)
+      secondary = compareNumber(leftLat, rightLat)
+      break
+    case 'south-to-north':
+    default:
+      primary = compareNumber(leftLat, rightLat)
+      secondary = compareNumber(leftLng, rightLng)
+      break
+  }
+
+  if (primary !== 0) {
+    return primary
+  }
+  if (secondary !== 0) {
+    return secondary
+  }
+
+  const filenameCompare = assetFilename(left).localeCompare(assetFilename(right), 'zh-CN', {
+    numeric: true,
+    sensitivity: 'base',
+  })
+  if (filenameCompare !== 0) {
+    return filenameCompare
+  }
+
+  return projectNumberingAssetKey(left).localeCompare(projectNumberingAssetKey(right), 'zh-CN', {
+    numeric: true,
+    sensitivity: 'base',
+  })
+}
+
+function buildProjectNumberingRows(projectId = projectNumberingSelectedProjectId.value, draft = projectNumberingDraft.value) {
+  const normalizedDraft = normalizeProjectNumberingSettings(draft)
+  const assets = projectNumberingCurrentProjectAssets(projectId)
+    .sort((left, right) => compareProjectNumberingAssets(left, right, normalizedDraft.direction))
+  const originalNumberMap = projectNumberingOriginalNumberMap(projectId)
+  const startNumber = Math.max(1, Math.floor(Number(normalizedDraft.startNumber || 1)))
+  const digits = projectNumberingDigitOptions.includes(Number(normalizedDraft.digits))
+    ? Number(normalizedDraft.digits)
+    : 3
+
+  const rows = assets.map((asset, index) => {
+    const assetKey = projectNumberingAssetKey(asset)
+    return {
+      assetKey,
+      originalNumber: originalNumberMap.get(assetKey) || '',
+      filename: assetFilename(asset),
+      newNumber: String(startNumber + index).padStart(digits, '0'),
+    }
+  }).filter((row) => row.assetKey)
+
+  return {
+    rows,
+    numberMap: Object.fromEntries(rows.map((row) => [row.assetKey, row.newNumber])),
+  }
+}
+
+function previewProjectNumbering(options = {}) {
+  const silent = Boolean(options.silent)
+  const key = projectNumberingKey(projectNumberingSelectedProjectId.value)
+  if (!key) {
+    projectNumberingPreviewRows.value = []
+    projectNumberingPreviewMessage.value = '暂无可预览的项目。'
+    if (!silent) {
+      projectNumberingMessage.value = projectNumberingPreviewMessage.value
+    }
+    return null
+  }
+
+  if (projectNumberingDraft.value.mode !== 'direction') {
+    projectNumberingPreviewRows.value = []
+    projectNumberingPreviewMessage.value = '本轮仅支持“方向自动编号”的预览与应用。'
+    if (!silent) {
+      projectNumberingMessage.value = projectNumberingPreviewMessage.value
+    }
+    return null
+  }
+
+  const result = buildProjectNumberingRows(projectNumberingSelectedProjectId.value, projectNumberingDraft.value)
+  projectNumberingPreviewRows.value = result.rows
+  projectNumberingPreviewMessage.value = result.rows.length > 0 ? '' : '当前项目没有可编号的 GPS 点位。'
+  if (!silent) {
+    projectNumberingMessage.value = result.rows.length > 0
+      ? '编号预览已生成，点击“应用编号”后才会更新地图标签。'
+      : projectNumberingPreviewMessage.value
+  }
+
+  return result
+}
+
+function refreshProjectNumberingMapLabels() {
+  markerCountStyleCache.clear()
+  updateMapMarkers(false)
+  refreshMarkerLabelAvoidanceLayout()
+}
+
+function projectNumberingNumberForAsset(asset) {
+  const projectKey = projectNumberingKey(assetProjectId(asset))
+  const assetKey = projectNumberingAssetKey(asset)
+  if (!projectKey || !assetKey) {
+    return ''
+  }
+
+  return String(projectNumberingSettings.value?.[projectKey]?.numberMap?.[assetKey] || '').trim()
+}
+
 function saveProjectNumberingDraft() {
   const key = projectNumberingKey(projectNumberingSelectedProjectId.value)
   if (!key) {
@@ -1022,10 +1210,25 @@ function saveProjectNumberingDraft() {
     return
   }
 
+  const normalizedDraft = normalizeProjectNumberingSettings(projectNumberingDraft.value)
+  let numberMap = {}
+  let previewResult = null
+  if (normalizedDraft.mode === 'direction') {
+    previewResult = buildProjectNumberingRows(projectNumberingSelectedProjectId.value, normalizedDraft)
+    numberMap = previewResult.numberMap
+    projectNumberingPreviewRows.value = previewResult.rows
+    projectNumberingPreviewMessage.value = previewResult.rows.length > 0 ? '' : '当前项目没有可编号的 GPS 点位。'
+    if (previewResult.rows.length === 0) {
+      projectNumberingMessage.value = projectNumberingPreviewMessage.value
+      return
+    }
+  }
+
   const nextSettings = {
     ...loadProjectNumberingSettings(),
     [key]: {
-      ...normalizeProjectNumberingSettings(projectNumberingDraft.value),
+      ...normalizedDraft,
+      numberMap,
       updatedAt: new Date().toISOString(),
     },
   }
@@ -1034,7 +1237,10 @@ function saveProjectNumberingDraft() {
   projectNumberingDraft.value = {
     ...projectNumberingSettingsForProject(projectNumberingSelectedProjectId.value),
   }
-  projectNumberingMessage.value = '当前项目点位编号设置草稿已保存到本机浏览器。'
+  projectNumberingMessage.value = normalizedDraft.mode === 'direction'
+    ? '已应用当前项目方向编号。'
+    : '当前项目点位编号设置草稿已保存到本机浏览器。'
+  refreshProjectNumberingMapLabels()
 }
 
 function resetCurrentProjectNumberingDraft() {
@@ -1051,7 +1257,9 @@ function resetCurrentProjectNumberingDraft() {
   projectNumberingDraft.value = {
     ...defaultProjectNumberingSettings(),
   }
+  clearProjectNumberingPreview()
   projectNumberingMessage.value = '已恢复当前项目原始编号设置草稿。'
+  refreshProjectNumberingMapLabels()
 }
 
 function showProjectNumberingPlaceholder(message) {
@@ -3355,11 +3563,12 @@ function markerDisplayGroupCenter(items) {
 }
 
 function buildMarkerLabelItem(asset, sourceFeature, mapLabelIndex, projectSequenceIndex) {
+  const appliedNumber = projectNumberingNumberForAsset(asset)
   return {
     asset,
     sourceFeature,
-    pointNumber: paddedMarkerNumber(mapLabelIndex),
-    projectSequenceNumber: paddedMarkerNumber(projectSequenceIndex),
+    pointNumber: appliedNumber || paddedMarkerNumber(mapLabelIndex),
+    projectSequenceNumber: appliedNumber || paddedMarkerNumber(projectSequenceIndex),
     projectName: markerProjectName(asset),
     shotTimestamp: assetShotTimestamp(asset),
     uploadTimestamp: assetUploadTimestamp(asset),
@@ -8706,6 +8915,12 @@ watch(currentProject, () => {
   ensureProjectNumberingProject(true)
 })
 
+watch(projectNumberingDraft, () => {
+  if (projectNumberingPreviewRows.value.length > 0 || projectNumberingPreviewMessage.value) {
+    previewProjectNumbering({ silent: true })
+  }
+}, { deep: true })
+
 function selectAsset(asset) {
   selectedAssetId.value = asset?.id ?? null
   refreshMarkerStyles()
@@ -11582,7 +11797,7 @@ onBeforeUnmount(() => {
                 <section class="map-point-numbering-settings" aria-label="点位编号设置">
                   <div class="map-marker-label-heading">
                     <strong>点位编号设置</strong>
-                    <span>本阶段只保存编号草稿，不改变地图点位编号显示。</span>
+                    <span>方向自动编号会保存到本机浏览器，并用于地图标签显示。</span>
                   </div>
 
                   <label class="map-marker-label-row">
@@ -11625,7 +11840,7 @@ onBeforeUnmount(() => {
                   </div>
 
                   <p v-if="projectNumberingDraft.mode === 'keep'" class="panel-muted">保持当前编号：不重新排序，沿用当前系统已有编号。</p>
-                  <p v-else-if="projectNumberingDraft.mode === 'direction'" class="panel-muted">方向自动编号：本轮只保存设置草稿，下一阶段再启用排序。</p>
+                  <p v-else-if="projectNumberingDraft.mode === 'direction'" class="panel-muted">方向自动编号：按当前项目有 GPS 的照片坐标排序，应用后更新地图标签编号。</p>
                   <p v-else-if="projectNumberingDraft.mode === 'manual'" class="panel-muted">手工点击编号：本轮只做 UI，占位功能后续启用。</p>
                   <p v-else class="panel-muted">沿道路方向编号：本轮只做 UI，占位功能后续启用。</p>
 
@@ -11693,7 +11908,7 @@ onBeforeUnmount(() => {
                       type="button"
                       class="light-btn small-btn"
                       :disabled="!projectNumberingProject"
-                      @click="showProjectNumberingPlaceholder('编号预览将在下一阶段启用。')"
+                      @click="previewProjectNumbering()"
                     >
                       预览编号
                     </button>
@@ -11713,6 +11928,30 @@ onBeforeUnmount(() => {
                     >
                       恢复当前项目原始编号
                     </button>
+                  </div>
+                  <div
+                    v-if="projectNumberingPreviewMessage || projectNumberingPreviewRows.length > 0"
+                    class="map-point-numbering-preview"
+                  >
+                    <p v-if="projectNumberingPreviewMessage" class="map-point-numbering-preview-empty">
+                      {{ projectNumberingPreviewMessage }}
+                    </p>
+                    <div v-else class="map-point-numbering-preview-list">
+                      <div class="map-point-numbering-preview-row map-point-numbering-preview-head">
+                        <span>原编号</span>
+                        <span>照片名</span>
+                        <span>新编号</span>
+                      </div>
+                      <div
+                        v-for="row in projectNumberingPreviewRows"
+                        :key="row.assetKey"
+                        class="map-point-numbering-preview-row"
+                      >
+                        <span>{{ row.originalNumber || '-' }}</span>
+                        <span :title="row.filename">{{ row.filename }}</span>
+                        <strong>{{ row.newNumber }}</strong>
+                      </div>
+                    </div>
                   </div>
                   <p v-if="projectNumberingMessage" class="map-point-numbering-message">{{ projectNumberingMessage }}</p>
                 </section>
