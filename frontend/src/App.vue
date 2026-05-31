@@ -574,6 +574,10 @@ const projectNumberingDraft = ref(defaultProjectNumberingSettings())
 const projectNumberingMessage = ref('')
 const projectNumberingPreviewRows = ref([])
 const projectNumberingPreviewMessage = ref('')
+const projectNumberingManualActive = ref(false)
+const projectNumberingManualProjectId = ref(null)
+const projectNumberingManualOrder = ref([])
+const projectNumberingManualConfirmPending = ref(false)
 
 const markerClusterStatusText = computed(() => {
   return markerClusterOptions.value.enabled ? `开启 / ${markerClusterOptions.value.radiusMeters}米` : '关闭'
@@ -923,6 +927,7 @@ function normalizeProjectNumberingSettings(value = {}) {
     startNumber,
     digits,
     numberMap: normalizeProjectNumberingMap(source.numberMap),
+    manualOrder: normalizeProjectNumberingOrder(source.manualOrder),
   }
 }
 
@@ -934,6 +939,26 @@ function normalizeProjectNumberingMap(value = {}) {
   return Object.fromEntries(Object.entries(value)
     .map(([key, number]) => [String(key || '').trim(), String(number || '').trim()])
     .filter(([key, number]) => key && number))
+}
+
+function normalizeProjectNumberingOrder(value = []) {
+  if (!Array.isArray(value)) {
+    return []
+  }
+
+  const seen = new Set()
+  const result = []
+  for (const item of value) {
+    const key = String(item || '').trim()
+    if (!key || seen.has(key)) {
+      continue
+    }
+
+    seen.add(key)
+    result.push(key)
+  }
+
+  return result
 }
 
 function projectNumberingKey(projectId) {
@@ -987,6 +1012,7 @@ function clearProjectNumberingPreview() {
 }
 
 function loadProjectNumberingDraft(projectId) {
+  stopProjectNumberingManualSession({ refresh: false })
   projectNumberingSettings.value = loadProjectNumberingSettings()
   projectNumberingSelectedProjectId.value = Number(projectId) || null
   projectNumberingDraft.value = {
@@ -1065,7 +1091,8 @@ function projectNumberingOriginalNumberMap(projectId = projectNumberingSelectedP
 
     const key = projectNumberingAssetKey(asset)
     if (key) {
-      result.set(key, projectNumberingNumberForAsset(asset) || paddedMarkerNumber(item.projectSequenceIndex || item.mapLabelIndex || result.size + 1))
+      const numberStatus = projectNumberingNumberStatusForAsset(asset)
+      result.set(key, numberStatus.number || (numberStatus.suppressOriginal ? '' : paddedMarkerNumber(item.projectSequenceIndex || item.mapLabelIndex || result.size + 1)))
     }
   }
 
@@ -1154,6 +1181,97 @@ function buildProjectNumberingRows(projectId = projectNumberingSelectedProjectId
   }
 }
 
+function projectNumberingManualProjectKey() {
+  return projectNumberingKey(projectNumberingManualProjectId.value)
+}
+
+function isProjectNumberingManualActiveForProject(projectId = projectNumberingSelectedProjectId.value) {
+  const activeKey = projectNumberingManualProjectKey()
+  const projectKey = projectNumberingKey(projectId)
+  return projectNumberingManualActive.value && activeKey && activeKey === projectKey
+}
+
+function projectNumberingManualSequenceNumber(index, draft = projectNumberingDraft.value) {
+  const normalizedDraft = normalizeProjectNumberingSettings(draft)
+  const startNumber = Math.max(1, Math.floor(Number(normalizedDraft.startNumber || 1)))
+  const digits = projectNumberingDigitOptions.includes(Number(normalizedDraft.digits))
+    ? Number(normalizedDraft.digits)
+    : 3
+
+  return String(startNumber + index).padStart(digits, '0')
+}
+
+function projectNumberingManualOrderForCurrentDraft() {
+  if (isProjectNumberingManualActiveForProject(projectNumberingSelectedProjectId.value)) {
+    return normalizeProjectNumberingOrder(projectNumberingManualOrder.value)
+  }
+
+  return normalizeProjectNumberingOrder(projectNumberingDraft.value.manualOrder)
+}
+
+function projectNumberingManualOrderSet() {
+  return new Set(normalizeProjectNumberingOrder(projectNumberingManualOrder.value))
+}
+
+function projectNumberingManualNumberForAsset(asset) {
+  if (!asset || !isProjectNumberingManualActiveForProject(assetProjectId(asset))) {
+    return ''
+  }
+
+  const key = projectNumberingAssetKey(asset)
+  const index = projectNumberingManualOrder.value.indexOf(key)
+  return index >= 0 ? projectNumberingManualSequenceNumber(index) : ''
+}
+
+function buildManualProjectNumberingRows(
+  projectId = projectNumberingSelectedProjectId.value,
+  draft = projectNumberingDraft.value,
+  order = projectNumberingManualOrderForCurrentDraft(),
+) {
+  const projectAssets = projectNumberingCurrentProjectAssets(projectId)
+  const assetByKey = new globalThis.Map(projectAssets.map((asset) => [projectNumberingAssetKey(asset), asset]))
+  const originalNumberMap = projectNumberingOriginalNumberMap(projectId)
+  const safeOrder = normalizeProjectNumberingOrder(order).filter((key) => assetByKey.has(key))
+  const rows = safeOrder.map((assetKey, index) => {
+    const asset = assetByKey.get(assetKey)
+    return {
+      assetKey,
+      originalNumber: originalNumberMap.get(assetKey) || '',
+      filename: assetFilename(asset),
+      newNumber: projectNumberingManualSequenceNumber(index, draft),
+    }
+  })
+
+  return {
+    rows,
+    total: projectAssets.length,
+    unnumberedCount: Math.max(0, projectAssets.length - rows.length),
+    manualOrder: safeOrder,
+    numberMap: Object.fromEntries(rows.map((row) => [row.assetKey, row.newNumber])),
+  }
+}
+
+function previewManualProjectNumbering(options = {}) {
+  const silent = Boolean(options.silent)
+  const result = buildManualProjectNumberingRows()
+  projectNumberingPreviewRows.value = result.rows
+  if (result.total === 0) {
+    projectNumberingPreviewMessage.value = '当前项目没有可编号的 GPS 点位。'
+  } else if (result.rows.length === 0) {
+    projectNumberingPreviewMessage.value = '当前尚未点击任何点位编号。'
+  } else {
+    projectNumberingPreviewMessage.value = ''
+  }
+
+  if (!silent) {
+    projectNumberingMessage.value = result.total === 0
+      ? projectNumberingPreviewMessage.value
+      : `手工编号预览已生成：已编号 ${result.rows.length} / ${result.total}。`
+  }
+
+  return result
+}
+
 function previewProjectNumbering(options = {}) {
   const silent = Boolean(options.silent)
   const key = projectNumberingKey(projectNumberingSelectedProjectId.value)
@@ -1164,6 +1282,10 @@ function previewProjectNumbering(options = {}) {
       projectNumberingMessage.value = projectNumberingPreviewMessage.value
     }
     return null
+  }
+
+  if (projectNumberingDraft.value.mode === 'manual') {
+    return previewManualProjectNumbering(options)
   }
 
   if (projectNumberingDraft.value.mode !== 'direction') {
@@ -1187,23 +1309,203 @@ function previewProjectNumbering(options = {}) {
   return result
 }
 
+function stopProjectNumberingManualSession(options = {}) {
+  const refresh = options.refresh !== false
+  projectNumberingManualActive.value = false
+  projectNumberingManualProjectId.value = null
+  projectNumberingManualOrder.value = []
+  projectNumberingManualConfirmPending.value = false
+  if (refresh) {
+    refreshProjectNumberingMapLabels()
+  }
+}
+
+function startProjectNumberingManualSession() {
+  const key = projectNumberingKey(projectNumberingSelectedProjectId.value)
+  if (!key) {
+    projectNumberingMessage.value = '请先选择一个项目。'
+    return
+  }
+
+  if (projectNumberingDraft.value.mode !== 'manual') {
+    projectNumberingDraft.value = {
+      ...projectNumberingDraft.value,
+      mode: 'manual',
+    }
+  }
+
+  const result = buildManualProjectNumberingRows(projectNumberingSelectedProjectId.value, projectNumberingDraft.value)
+  projectNumberingManualProjectId.value = Number(projectNumberingSelectedProjectId.value)
+  projectNumberingManualOrder.value = result.manualOrder
+  projectNumberingManualActive.value = true
+  projectNumberingManualConfirmPending.value = false
+  projectNumberingPreviewRows.value = result.rows
+  projectNumberingPreviewMessage.value = result.rows.length > 0 ? '' : '请按顺序点击当前项目地图点位。'
+  projectNumberingMessage.value = '已进入手工编号模式，请按顺序点击当前项目地图点位。'
+  refreshProjectNumberingMapLabels()
+}
+
+function undoLastProjectNumberingManualPoint() {
+  if (!projectNumberingManualActive.value || projectNumberingManualOrder.value.length === 0) {
+    projectNumberingMessage.value = '暂无可撤销编号。'
+    return
+  }
+
+  projectNumberingManualOrder.value = projectNumberingManualOrder.value.slice(0, -1)
+  projectNumberingManualConfirmPending.value = false
+  previewManualProjectNumbering({ silent: true })
+  projectNumberingMessage.value = `已撤销上一个编号，当前已编号 ${projectNumberingManualOrder.value.length} 个点位。`
+  refreshProjectNumberingMapLabels()
+}
+
+function clearProjectNumberingManualSessionOrder() {
+  if (!projectNumberingManualActive.value) {
+    projectNumberingMessage.value = '请先开始手工编号。'
+    return
+  }
+
+  projectNumberingManualOrder.value = []
+  projectNumberingManualConfirmPending.value = false
+  clearProjectNumberingPreview()
+  projectNumberingPreviewMessage.value = '当前尚未点击任何点位编号。'
+  projectNumberingMessage.value = '已清空当前项目本次临时手工编号。'
+  refreshProjectNumberingMapLabels()
+}
+
+function exitProjectNumberingManualSession() {
+  stopProjectNumberingManualSession()
+  clearProjectNumberingPreview()
+  projectNumberingMessage.value = '已退出手工编号模式，未应用的临时点击顺序已丢弃。'
+}
+
+function returnToProjectNumberingManualSession() {
+  projectNumberingManualConfirmPending.value = false
+  projectNumberingMessage.value = '请继续点击未编号点位，完成后再应用编号。'
+}
+
+function confirmPartialManualProjectNumbering() {
+  saveProjectNumberingDraft({ allowPartialManual: true })
+}
+
+function projectNumberingManualCandidateAssetsFromClickAssets(assets = []) {
+  const projectId = Number(projectNumberingManualProjectId.value || projectNumberingSelectedProjectId.value)
+  if (!projectId) {
+    return []
+  }
+
+  const orderIndex = new globalThis.Map(
+    projectNumberingCurrentProjectAssets(projectId).map((asset, index) => [projectNumberingAssetKey(asset), index]),
+  )
+
+  return (assets || [])
+    .filter((asset) => Number(assetProjectId(asset)) === projectId && isValidMapAsset(asset))
+    .sort((left, right) => {
+      const leftIndex = orderIndex.get(projectNumberingAssetKey(left)) ?? Number.MAX_SAFE_INTEGER
+      const rightIndex = orderIndex.get(projectNumberingAssetKey(right)) ?? Number.MAX_SAFE_INTEGER
+      if (leftIndex !== rightIndex) {
+        return leftIndex - rightIndex
+      }
+
+      return assetFilename(left).localeCompare(assetFilename(right), 'zh-CN', {
+        numeric: true,
+        sensitivity: 'base',
+      })
+    })
+}
+
+function handleProjectNumberingManualMapClick(event) {
+  if (!projectNumberingManualActive.value || !mapInstance) {
+    return false
+  }
+
+  let hitAssets = []
+  mapInstance.forEachFeatureAtPixel(event.pixel, (feature) => {
+    hitAssets = clusteredFeatureAssets(feature)
+    return true
+  })
+
+  const candidates = projectNumberingManualCandidateAssetsFromClickAssets(hitAssets)
+  if (candidates.length === 0) {
+    projectNumberingMessage.value = '请点击当前项目的 GPS 点位进行编号。'
+    return true
+  }
+
+  const existingKeys = projectNumberingManualOrderSet()
+  const targetAsset = candidates.find((asset) => !existingKeys.has(projectNumberingAssetKey(asset)))
+  if (!targetAsset) {
+    projectNumberingMessage.value = '该点位已经编号，如需修改请先撤销上一个或全部清空。'
+    return true
+  }
+
+  const targetKey = projectNumberingAssetKey(targetAsset)
+  projectNumberingManualOrder.value = [...projectNumberingManualOrder.value, targetKey]
+  projectNumberingManualConfirmPending.value = false
+  const newNumber = projectNumberingManualSequenceNumber(projectNumberingManualOrder.value.length - 1)
+  previewManualProjectNumbering({ silent: true })
+  projectNumberingMessage.value = `${assetFilename(targetAsset)} 已编号为 ${newNumber}。`
+  refreshProjectNumberingMapLabels()
+  return true
+}
+
 function refreshProjectNumberingMapLabels() {
   markerCountStyleCache.clear()
   updateMapMarkers(false)
   refreshMarkerLabelAvoidanceLayout()
 }
 
-function projectNumberingNumberForAsset(asset) {
+function projectNumberingNumberStatusForAsset(asset) {
   const projectKey = projectNumberingKey(assetProjectId(asset))
   const assetKey = projectNumberingAssetKey(asset)
   if (!projectKey || !assetKey) {
+    return {
+      number: '',
+      suppressOriginal: false,
+      manualState: '',
+    }
+  }
+
+  if (isProjectNumberingManualActiveForProject(assetProjectId(asset))) {
+    const manualNumber = projectNumberingManualNumberForAsset(asset)
+    return {
+      number: manualNumber,
+      suppressOriginal: true,
+      manualState: manualNumber ? 'manual-numbered' : 'manual-unnumbered',
+    }
+  }
+
+  const settings = projectNumberingSettings.value?.[projectKey]
+  const number = String(settings?.numberMap?.[assetKey] || '').trim()
+  if (settings?.mode === 'manual') {
+    return {
+      number,
+      suppressOriginal: true,
+      manualState: number ? 'manual-numbered' : 'manual-unnumbered',
+    }
+  }
+
+  return {
+    number,
+    suppressOriginal: false,
+    manualState: '',
+  }
+}
+
+function projectNumberingNumberForAsset(asset) {
+  return projectNumberingNumberStatusForAsset(asset).number
+}
+
+function projectNumberingManualStateForAssets(assets = []) {
+  const states = assets
+    .map((asset) => projectNumberingNumberStatusForAsset(asset).manualState)
+    .filter(Boolean)
+  if (states.length === 0) {
     return ''
   }
 
-  return String(projectNumberingSettings.value?.[projectKey]?.numberMap?.[assetKey] || '').trim()
+  return states.some((state) => state === 'manual-numbered') ? 'manual-numbered' : 'manual-unnumbered'
 }
 
-function saveProjectNumberingDraft() {
+function saveProjectNumberingDraft(options = {}) {
   const key = projectNumberingKey(projectNumberingSelectedProjectId.value)
   if (!key) {
     projectNumberingMessage.value = '暂无可保存的项目。'
@@ -1212,6 +1514,7 @@ function saveProjectNumberingDraft() {
 
   const normalizedDraft = normalizeProjectNumberingSettings(projectNumberingDraft.value)
   let numberMap = {}
+  let manualOrder = []
   let previewResult = null
   if (normalizedDraft.mode === 'direction') {
     previewResult = buildProjectNumberingRows(projectNumberingSelectedProjectId.value, normalizedDraft)
@@ -1222,6 +1525,22 @@ function saveProjectNumberingDraft() {
       projectNumberingMessage.value = projectNumberingPreviewMessage.value
       return
     }
+  } else if (normalizedDraft.mode === 'manual') {
+    previewResult = buildManualProjectNumberingRows(projectNumberingSelectedProjectId.value, normalizedDraft)
+    numberMap = previewResult.numberMap
+    manualOrder = previewResult.manualOrder
+    projectNumberingPreviewRows.value = previewResult.rows
+    if (previewResult.total === 0) {
+      projectNumberingPreviewMessage.value = '当前项目没有可编号的 GPS 点位。'
+      projectNumberingMessage.value = projectNumberingPreviewMessage.value
+      return
+    }
+    if (previewResult.unnumberedCount > 0 && options.allowPartialManual !== true) {
+      projectNumberingManualConfirmPending.value = true
+      projectNumberingPreviewMessage.value = previewResult.rows.length > 0 ? '' : '当前尚未点击任何点位编号。'
+      projectNumberingMessage.value = `当前还有 ${previewResult.unnumberedCount} 个点位未编号。继续应用后，未编号点位将保持无编号状态。`
+      return
+    }
   }
 
   const nextSettings = {
@@ -1229,6 +1548,7 @@ function saveProjectNumberingDraft() {
     [key]: {
       ...normalizedDraft,
       numberMap,
+      manualOrder,
       updatedAt: new Date().toISOString(),
     },
   }
@@ -1239,7 +1559,12 @@ function saveProjectNumberingDraft() {
   }
   projectNumberingMessage.value = normalizedDraft.mode === 'direction'
     ? '已应用当前项目方向编号。'
+    : normalizedDraft.mode === 'manual'
+      ? '已应用当前项目手工点击编号。'
     : '当前项目点位编号设置草稿已保存到本机浏览器。'
+  if (normalizedDraft.mode === 'manual') {
+    stopProjectNumberingManualSession({ refresh: false })
+  }
   refreshProjectNumberingMapLabels()
 }
 
@@ -1257,6 +1582,7 @@ function resetCurrentProjectNumberingDraft() {
   projectNumberingDraft.value = {
     ...defaultProjectNumberingSettings(),
   }
+  stopProjectNumberingManualSession({ refresh: false })
   clearProjectNumberingPreview()
   projectNumberingMessage.value = '已恢复当前项目原始编号设置草稿。'
   refreshProjectNumberingMapLabels()
@@ -1302,6 +1628,15 @@ const projectNumberingExampleNumbers = computed(() => {
     : 3
 
   return [0, 1, 2].map((step) => String(startNumber + step).padStart(digits, '0')).join('、')
+})
+
+const projectNumberingManualProgressText = computed(() => {
+  const total = projectNumberingCurrentProjectAssets(projectNumberingSelectedProjectId.value).length
+  const count = isProjectNumberingManualActiveForProject(projectNumberingSelectedProjectId.value)
+    ? projectNumberingManualOrder.value.length
+    : normalizeProjectNumberingOrder(projectNumberingDraft.value.manualOrder).length
+
+  return `已编号：${Math.min(count, total)} / ${total}`
 })
 
 function photoProjectOptionLabel(project) {
@@ -2221,8 +2556,8 @@ function markerLabelItemsFromFeature(feature) {
       return {
         asset,
         sourceFeature: feature,
-        pointNumber: item.pointNumber || markerPointNumberForFeature(feature, index + 1),
-        projectSequenceNumber: item.projectSequenceNumber || paddedMarkerNumber(feature?.get('project_sequence_label') || index + 1),
+        pointNumber: item.pointNumber !== undefined ? item.pointNumber : markerPointNumberForFeature(feature, index + 1),
+        projectSequenceNumber: item.projectSequenceNumber !== undefined ? item.projectSequenceNumber : paddedMarkerNumber(feature?.get('project_sequence_label') || index + 1),
         projectName: item.projectName || markerProjectName(asset),
         shotTimestamp: item.shotTimestamp ?? assetShotTimestamp(asset),
         uploadTimestamp: item.uploadTimestamp ?? assetUploadTimestamp(asset),
@@ -2237,8 +2572,12 @@ function markerLabelForSingleAsset(asset, sourceFeature, fallbackIndex = 1) {
   }
 
   const labelItem = markerLabelItemsFromFeature(sourceFeature)?.[0]
-  const pointNumber = labelItem?.pointNumber || markerPointNumberForFeature(sourceFeature, fallbackIndex)
-  const projectSequenceNumber = labelItem?.projectSequenceNumber || paddedMarkerNumber(sourceFeature?.get('project_sequence_label') || fallbackIndex)
+  const pointNumber = labelItem && labelItem.pointNumber !== undefined
+    ? labelItem.pointNumber
+    : markerPointNumberForFeature(sourceFeature, fallbackIndex)
+  const projectSequenceNumber = labelItem && labelItem.projectSequenceNumber !== undefined
+    ? labelItem.projectSequenceNumber
+    : paddedMarkerNumber(sourceFeature?.get('project_sequence_label') || fallbackIndex)
   const projectName = labelItem?.projectName || markerProjectName(asset)
 
   switch (markerLabelOptions.value.mode) {
@@ -2249,12 +2588,12 @@ function markerLabelForSingleAsset(asset, sourceFeature, fallbackIndex = 1) {
     case 'time':
       return markerDateLabel(asset)
     case 'project_sequence':
-      return `${projectName}${projectSequenceNumber}`
+      return projectSequenceNumber ? `${projectName}${projectSequenceNumber}` : ''
     case 'remark':
       return markerRemarkLabel(asset)
     case 'project_point':
     default:
-      return `${projectName}${pointNumber}`
+      return pointNumber ? `${projectName}${pointNumber}` : ''
   }
 }
 
@@ -2275,15 +2614,18 @@ function markerLabelItemsForCluster(feature, clusteredFeatures) {
       }
 
       const assets = featureAssets(sourceFeature)
-      return assets.map((asset) => ({
-        asset,
-        sourceFeature,
-        pointNumber: markerPointNumberForFeature(sourceFeature, index + 1),
-        projectSequenceNumber: paddedMarkerNumber(sourceFeature?.get('project_sequence_label') || index + 1),
-        projectName: markerProjectName(asset),
-        shotTimestamp: assetShotTimestamp(asset),
-        uploadTimestamp: assetUploadTimestamp(asset),
-      }))
+      return assets.map((asset) => {
+        const numberStatus = projectNumberingNumberStatusForAsset(asset)
+        return {
+          asset,
+          sourceFeature,
+          pointNumber: numberStatus.number || (numberStatus.suppressOriginal ? '' : markerPointNumberForFeature(sourceFeature, index + 1)),
+          projectSequenceNumber: numberStatus.number || (numberStatus.suppressOriginal ? '' : paddedMarkerNumber(sourceFeature?.get('project_sequence_label') || index + 1)),
+          projectName: markerProjectName(asset),
+          shotTimestamp: assetShotTimestamp(asset),
+          uploadTimestamp: assetUploadTimestamp(asset),
+        }
+      })
     })
     .sort((left, right) => {
       const leftTime = left.shotTimestamp ?? left.uploadTimestamp
@@ -2573,14 +2915,32 @@ function markerLabelConnectorStyle(feature, resolution = 1, selected = false, cu
   })
 }
 
-function markerStyleForCount(count, selected = false, kind = 'cluster', current = false, externalLabel = '', feature = null, resolution = 1) {
+function markerStyleForCount(count, selected = false, kind = 'cluster', current = false, externalLabel = '', feature = null, resolution = 1, manualState = '') {
   const label = kind === 'single' ? '' : markerCountLabel(count)
-  const markerShape = pointMarkerStyle.value === 'dot' ? 'dot' : 'pin'
-  const key = `${kind}:${selected ? 'selected' : 'normal'}:${current ? 'current' : 'other'}:${label}:${markerShape}`
+  const markerShape = manualState ? 'dot' : pointMarkerStyle.value === 'dot' ? 'dot' : 'pin'
+  const key = `${kind}:${selected ? 'selected' : 'normal'}:${current ? 'current' : 'other'}:${label}:${markerShape}:${manualState || 'auto'}`
 
   if (!markerCountStyleCache.has(key)) {
-    const fillColor = selected ? '#f97316' : current ? '#ef4444' : '#2563eb'
-    const labelColor = selected ? '#c2410c' : current ? '#b91c1c' : '#1d4ed8'
+    const manualNumbered = manualState === 'manual-numbered'
+    const manualUnnumbered = manualState === 'manual-unnumbered'
+    const fillColor = manualNumbered
+      ? '#16a34a'
+      : manualUnnumbered
+        ? '#94a3b8'
+        : selected
+          ? '#f97316'
+          : current
+            ? '#ef4444'
+            : '#2563eb'
+    const labelColor = manualNumbered
+      ? '#15803d'
+      : manualUnnumbered
+        ? '#64748b'
+        : selected
+          ? '#c2410c'
+          : current
+            ? '#b91c1c'
+            : '#1d4ed8'
     const clusterRadius = label.length > 2 ? 15 : 13
     const dotRadius = kind === 'cluster'
       ? (selected ? clusterRadius + 2 : clusterRadius)
@@ -2700,13 +3060,14 @@ function markerStyleFunction(feature, resolution) {
   const selected = clusteredFeatureHasSelected(clusteredFeatures, feature)
   const current = clusteredFeatureHasCurrentProject(clusteredFeatures, feature)
   const externalLabel = markerExternalLabel(feature, clusteredFeatures, count)
+  const manualState = feature.get('project_numbering_manual_state') || ''
 
   if (count > 1) {
-    return markerStyleForCount(count, selected, 'cluster', current, externalLabel, feature, resolution)
+    return markerStyleForCount(count, selected, 'cluster', current, externalLabel, feature, resolution, manualState)
   }
 
   const singleLabel = singleMarkerLabelFromCluster(clusteredFeatures, feature)
-  return markerStyleForCount(singleLabel, selected, 'single', current, externalLabel, feature, resolution)
+  return markerStyleForCount(singleLabel, selected, 'single', current, externalLabel, feature, resolution, manualState)
 }
 
 function markerLabelAvoidanceSpacingPx() {
@@ -3563,12 +3924,14 @@ function markerDisplayGroupCenter(items) {
 }
 
 function buildMarkerLabelItem(asset, sourceFeature, mapLabelIndex, projectSequenceIndex) {
-  const appliedNumber = projectNumberingNumberForAsset(asset)
+  const numberStatus = projectNumberingNumberStatusForAsset(asset)
+  const appliedNumber = numberStatus.number
   return {
     asset,
     sourceFeature,
-    pointNumber: appliedNumber || paddedMarkerNumber(mapLabelIndex),
-    projectSequenceNumber: appliedNumber || paddedMarkerNumber(projectSequenceIndex),
+    pointNumber: appliedNumber || (numberStatus.suppressOriginal ? '' : paddedMarkerNumber(mapLabelIndex)),
+    projectSequenceNumber: appliedNumber || (numberStatus.suppressOriginal ? '' : paddedMarkerNumber(projectSequenceIndex)),
+    manualNumberingState: numberStatus.manualState,
     projectName: markerProjectName(asset),
     shotTimestamp: assetShotTimestamp(asset),
     uploadTimestamp: assetUploadTimestamp(asset),
@@ -3861,6 +4224,11 @@ function setupMapClickHandler() {
       return
     }
 
+    if (projectNumberingManualActive.value) {
+      handleProjectNumberingManualMapClick(event)
+      return
+    }
+
     let selectedAssets = []
 
     mapInstance.forEachFeatureAtPixel(event.pixel, (feature) => {
@@ -3901,6 +4269,11 @@ function setupMapClickHandler() {
     }
 
     if (manualGpsAsset.value) {
+      target.style.cursor = 'crosshair'
+      return
+    }
+
+    if (projectNumberingManualActive.value) {
       target.style.cursor = 'crosshair'
       return
     }
@@ -3962,6 +4335,7 @@ function updateMapMarkers(shouldFit = false) {
     feature.set('project_sequence_label', group.items[0]?.projectSequenceIndex || 1)
     feature.set('marker_label_items', labelItems)
     feature.set('marker_label_key', markerLabelKeyForAssets(assets))
+    feature.set('project_numbering_manual_state', projectNumberingManualStateForAssets(assets))
     mapMarkerSource.addFeature(feature)
     group.items.forEach((item) => coordinates.push(item.coordinate))
   }
@@ -8916,8 +9290,14 @@ watch(currentProject, () => {
 })
 
 watch(projectNumberingDraft, () => {
+  if (projectNumberingDraft.value.mode !== 'manual' && projectNumberingManualActive.value) {
+    stopProjectNumberingManualSession()
+  }
   if (projectNumberingPreviewRows.value.length > 0 || projectNumberingPreviewMessage.value) {
     previewProjectNumbering({ silent: true })
+  }
+  if (projectNumberingManualActive.value) {
+    refreshProjectNumberingMapLabels()
   }
 }, { deep: true })
 
@@ -11841,7 +12221,7 @@ onBeforeUnmount(() => {
 
                   <p v-if="projectNumberingDraft.mode === 'keep'" class="panel-muted">保持当前编号：不重新排序，沿用当前系统已有编号。</p>
                   <p v-else-if="projectNumberingDraft.mode === 'direction'" class="panel-muted">方向自动编号：按当前项目有 GPS 的照片坐标排序，应用后更新地图标签编号。</p>
-                  <p v-else-if="projectNumberingDraft.mode === 'manual'" class="panel-muted">手工点击编号：本轮只做 UI，占位功能后续启用。</p>
+                  <p v-else-if="projectNumberingDraft.mode === 'manual'" class="panel-muted">手工点击编号：进入后按顺序点击当前项目点位，应用后保存为本机显示编号。</p>
                   <p v-else class="panel-muted">沿道路方向编号：本轮只做 UI，占位功能后续启用。</p>
 
                   <label class="map-marker-label-row">
@@ -11887,10 +12267,44 @@ onBeforeUnmount(() => {
                   </div>
 
                   <div v-if="projectNumberingDraft.mode === 'manual'" class="map-point-numbering-placeholder">
-                    <p>手工点击编号将在后续版本启用。后续可按顺序点击地图点位生成 001、002、003。</p>
+                    <p>手工点击编号：按想要的顺序点击当前项目地图点位，生成 {{ projectNumberingExampleNumbers }}。</p>
+                    <p class="map-point-numbering-manual-status">
+                      {{ projectNumberingManualProgressText }}
+                      <span v-if="projectNumberingManualActive"> / 手工编号中</span>
+                    </p>
                     <div class="map-point-numbering-actions">
-                      <button type="button" class="light-btn small-btn" disabled>开始手工编号</button>
-                      <button type="button" class="light-btn small-btn" disabled>清除手工编号</button>
+                      <button
+                        type="button"
+                        class="primary-btn small-btn"
+                        :disabled="!projectNumberingProject || projectNumberingManualActive"
+                        @click="startProjectNumberingManualSession"
+                      >
+                        开始手工编号
+                      </button>
+                      <button
+                        type="button"
+                        class="light-btn small-btn"
+                        :disabled="!projectNumberingManualActive || projectNumberingManualOrder.length === 0"
+                        @click="undoLastProjectNumberingManualPoint"
+                      >
+                        撤销上一个
+                      </button>
+                      <button
+                        type="button"
+                        class="light-btn danger-text-btn small-btn"
+                        :disabled="!projectNumberingManualActive || projectNumberingManualOrder.length === 0"
+                        @click="clearProjectNumberingManualSessionOrder"
+                      >
+                        全部清空
+                      </button>
+                      <button
+                        type="button"
+                        class="light-btn small-btn"
+                        :disabled="!projectNumberingManualActive"
+                        @click="exitProjectNumberingManualSession"
+                      >
+                        退出手工编号
+                      </button>
                     </div>
                   </div>
 
@@ -11928,6 +12342,17 @@ onBeforeUnmount(() => {
                     >
                       恢复当前项目原始编号
                     </button>
+                  </div>
+                  <div v-if="projectNumberingManualConfirmPending" class="map-point-numbering-confirm">
+                    <p>{{ projectNumberingMessage }}</p>
+                    <div class="map-point-numbering-actions">
+                      <button type="button" class="primary-btn small-btn" @click="confirmPartialManualProjectNumbering">
+                        继续应用
+                      </button>
+                      <button type="button" class="light-btn small-btn" @click="returnToProjectNumberingManualSession">
+                        返回继续编号
+                      </button>
+                    </div>
                   </div>
                   <div
                     v-if="projectNumberingPreviewMessage || projectNumberingPreviewRows.length > 0"
