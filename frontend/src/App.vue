@@ -1479,7 +1479,7 @@ function projectNumberingNumberStatusForAsset(asset) {
     return {
       number,
       suppressOriginal: true,
-      manualState: number ? 'manual-numbered' : 'manual-unnumbered',
+      manualState: number ? '' : 'manual-unnumbered',
     }
   }
 
