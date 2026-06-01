@@ -574,8 +574,6 @@ const projectNumberingSettings = ref(loadProjectNumberingSettings())
 const projectNumberingSelectedProjectId = ref(null)
 const projectNumberingDraft = ref(defaultProjectNumberingSettings())
 const projectNumberingMessage = ref('')
-const projectNumberingPreviewRows = ref([])
-const projectNumberingPreviewMessage = ref('')
 const projectNumberingManualActive = ref(false)
 const projectNumberingManualProjectId = ref(null)
 const projectNumberingManualOrder = ref([])
@@ -1042,11 +1040,6 @@ function projectNumberingSettingsForProject(projectId) {
   return normalizeProjectNumberingSettings(key ? projectNumberingSettings.value?.[key] : null)
 }
 
-function clearProjectNumberingPreview() {
-  projectNumberingPreviewRows.value = []
-  projectNumberingPreviewMessage.value = ''
-}
-
 function loadProjectNumberingDraft(projectId) {
   stopProjectNumberingManualSession({ refresh: false })
   stopProjectNumberingRoadEditing({ refresh: false })
@@ -1056,7 +1049,6 @@ function loadProjectNumberingDraft(projectId) {
     ...projectNumberingSettingsForProject(projectId),
   }
   projectNumberingMessage.value = ''
-  clearProjectNumberingPreview()
   updateProjectNumberingRoadOverlay()
 }
 
@@ -1073,7 +1065,6 @@ function ensureProjectNumberingProject(preferCurrent = false) {
   if (projects.value.length === 0) {
     projectNumberingSelectedProjectId.value = null
     projectNumberingDraft.value = defaultProjectNumberingSettings()
-    clearProjectNumberingPreview()
     return
   }
 
@@ -1506,83 +1497,6 @@ function buildManualProjectNumberingRows(
   }
 }
 
-function previewManualProjectNumbering(options = {}) {
-  const silent = Boolean(options.silent)
-  const result = buildManualProjectNumberingRows()
-  projectNumberingPreviewRows.value = result.rows
-  if (result.total === 0) {
-    projectNumberingPreviewMessage.value = '当前项目没有可编号的 GPS 点位。'
-  } else if (result.rows.length === 0) {
-    projectNumberingPreviewMessage.value = '当前尚未点击任何点位编号。'
-  } else {
-    projectNumberingPreviewMessage.value = ''
-  }
-
-  if (!silent) {
-    projectNumberingMessage.value = result.total === 0
-      ? projectNumberingPreviewMessage.value
-      : `手工编号预览已生成：已编号 ${result.rows.length} / ${result.total}。`
-  }
-
-  return result
-}
-
-function previewRoadProjectNumbering(options = {}) {
-  const silent = Boolean(options.silent)
-  const result = buildRoadProjectNumberingRows(projectNumberingSelectedProjectId.value, projectNumberingDraft.value)
-  projectNumberingPreviewRows.value = result.rows
-  projectNumberingPreviewMessage.value = result.error || (result.rows.length > 0 ? '' : '当前项目没有可编号的 GPS 点位。')
-
-  if (!silent) {
-    projectNumberingMessage.value = result.error
-      ? result.error
-      : '道路方向编号预览已生成，点击“应用编号”后才会更新地图标签。'
-  }
-
-  return result
-}
-
-function previewProjectNumbering(options = {}) {
-  const silent = Boolean(options.silent)
-  const key = projectNumberingKey(projectNumberingSelectedProjectId.value)
-  if (!key) {
-    projectNumberingPreviewRows.value = []
-    projectNumberingPreviewMessage.value = '暂无可预览的项目。'
-    if (!silent) {
-      projectNumberingMessage.value = projectNumberingPreviewMessage.value
-    }
-    return null
-  }
-
-  if (projectNumberingDraft.value.mode === 'manual') {
-    return previewManualProjectNumbering(options)
-  }
-
-  if (projectNumberingDraft.value.mode === 'road') {
-    return previewRoadProjectNumbering(options)
-  }
-
-  if (projectNumberingDraft.value.mode !== 'direction') {
-    projectNumberingPreviewRows.value = []
-    projectNumberingPreviewMessage.value = '本轮仅支持“方向自动编号”“手工点击编号”和“沿道路方向编号”的预览与应用。'
-    if (!silent) {
-      projectNumberingMessage.value = projectNumberingPreviewMessage.value
-    }
-    return null
-  }
-
-  const result = buildProjectNumberingRows(projectNumberingSelectedProjectId.value, projectNumberingDraft.value)
-  projectNumberingPreviewRows.value = result.rows
-  projectNumberingPreviewMessage.value = result.rows.length > 0 ? '' : '当前项目没有可编号的 GPS 点位。'
-  if (!silent) {
-    projectNumberingMessage.value = result.rows.length > 0
-      ? '编号预览已生成，点击“应用编号”后才会更新地图标签。'
-      : projectNumberingPreviewMessage.value
-  }
-
-  return result
-}
-
 function stopProjectNumberingManualSession(options = {}) {
   const refresh = options.refresh !== false
   projectNumberingManualActive.value = false
@@ -1614,8 +1528,6 @@ function startProjectNumberingManualSession() {
   projectNumberingManualOrder.value = result.manualOrder
   projectNumberingManualActive.value = true
   projectNumberingManualConfirmPending.value = false
-  projectNumberingPreviewRows.value = result.rows
-  projectNumberingPreviewMessage.value = result.rows.length > 0 ? '' : '请按顺序点击当前项目地图点位。'
   projectNumberingMessage.value = '已进入手工编号模式，请按顺序点击当前项目地图点位。'
   refreshProjectNumberingMapLabels()
 }
@@ -1628,7 +1540,6 @@ function undoLastProjectNumberingManualPoint() {
 
   projectNumberingManualOrder.value = projectNumberingManualOrder.value.slice(0, -1)
   projectNumberingManualConfirmPending.value = false
-  previewManualProjectNumbering({ silent: true })
   projectNumberingMessage.value = `已撤销上一个编号，当前已编号 ${projectNumberingManualOrder.value.length} 个点位。`
   refreshProjectNumberingMapLabels()
 }
@@ -1641,15 +1552,12 @@ function clearProjectNumberingManualSessionOrder() {
 
   projectNumberingManualOrder.value = []
   projectNumberingManualConfirmPending.value = false
-  clearProjectNumberingPreview()
-  projectNumberingPreviewMessage.value = '当前尚未点击任何点位编号。'
   projectNumberingMessage.value = '已清空当前项目本次临时手工编号。'
   refreshProjectNumberingMapLabels()
 }
 
 function exitProjectNumberingManualSession() {
   stopProjectNumberingManualSession()
-  clearProjectNumberingPreview()
   projectNumberingMessage.value = '已退出手工编号模式，未应用的临时点击顺序已丢弃。'
 }
 
@@ -1720,7 +1628,6 @@ function handleProjectNumberingManualMapClick(event) {
   projectNumberingManualOrder.value = [...projectNumberingManualOrder.value, targetKey]
   projectNumberingManualConfirmPending.value = false
   const newNumber = projectNumberingManualSequenceNumber(projectNumberingManualOrder.value.length - 1)
-  previewManualProjectNumbering({ silent: true })
   projectNumberingMessage.value = `${assetFilename(targetAsset)} 已编号为 ${newNumber}。`
   refreshProjectNumberingMapLabels()
   return true
@@ -1799,7 +1706,6 @@ function clearProjectNumberingRoadSelection() {
     roadWaypoints: [],
   }
   stopProjectNumberingRoadPick()
-  clearProjectNumberingPreview()
   projectNumberingMessage.value = '已清除当前项目起终点。'
   updateProjectNumberingRoadOverlay()
   refreshProjectNumberingMapLabels()
@@ -1818,7 +1724,6 @@ function undoProjectNumberingRoadWaypoint() {
     roadWaypoints: waypoints.slice(0, -1),
   }
   stopProjectNumberingRoadPick()
-  clearProjectNumberingPreview()
   projectNumberingMessage.value = '已撤销最后一个道路拐点。'
   updateProjectNumberingRoadOverlay()
   refreshProjectNumberingMapLabels()
@@ -1871,7 +1776,6 @@ function handleProjectNumberingRoadMapClick(event) {
       roadWaypoints: [...waypoints, { longitude, latitude }],
     }
     stopProjectNumberingRoadPick()
-    clearProjectNumberingPreview()
     projectNumberingMessage.value = `已添加拐点 ${waypoints.length + 1}。`
     updateProjectNumberingRoadOverlay()
     refreshProjectNumberingMapLabels()
@@ -1924,7 +1828,6 @@ function handleProjectNumberingRoadMapClick(event) {
   }
 
   stopProjectNumberingRoadPick()
-  clearProjectNumberingPreview()
   updateProjectNumberingRoadOverlay()
   refreshProjectNumberingMapLabels()
   return true
@@ -2014,39 +1917,32 @@ function saveProjectNumberingDraft(options = {}) {
   const normalizedDraft = normalizeProjectNumberingSettings(projectNumberingDraft.value)
   let numberMap = {}
   let manualOrder = []
-  let previewResult = null
+  let numberingResult = null
   if (normalizedDraft.mode === 'direction') {
-    previewResult = buildProjectNumberingRows(projectNumberingSelectedProjectId.value, normalizedDraft)
-    numberMap = previewResult.numberMap
-    projectNumberingPreviewRows.value = previewResult.rows
-    projectNumberingPreviewMessage.value = previewResult.rows.length > 0 ? '' : '当前项目没有可编号的 GPS 点位。'
-    if (previewResult.rows.length === 0) {
-      projectNumberingMessage.value = projectNumberingPreviewMessage.value
+    numberingResult = buildProjectNumberingRows(projectNumberingSelectedProjectId.value, normalizedDraft)
+    numberMap = numberingResult.numberMap
+    if (numberingResult.rows.length === 0) {
+      projectNumberingMessage.value = '当前项目没有可编号的 GPS 点位。'
       return
     }
   } else if (normalizedDraft.mode === 'manual') {
-    previewResult = buildManualProjectNumberingRows(projectNumberingSelectedProjectId.value, normalizedDraft)
-    numberMap = previewResult.numberMap
-    manualOrder = previewResult.manualOrder
-    projectNumberingPreviewRows.value = previewResult.rows
-    if (previewResult.total === 0) {
-      projectNumberingPreviewMessage.value = '当前项目没有可编号的 GPS 点位。'
-      projectNumberingMessage.value = projectNumberingPreviewMessage.value
+    numberingResult = buildManualProjectNumberingRows(projectNumberingSelectedProjectId.value, normalizedDraft)
+    numberMap = numberingResult.numberMap
+    manualOrder = numberingResult.manualOrder
+    if (numberingResult.total === 0) {
+      projectNumberingMessage.value = '当前项目没有可编号的 GPS 点位。'
       return
     }
-    if (previewResult.unnumberedCount > 0 && options.allowPartialManual !== true) {
+    if (numberingResult.unnumberedCount > 0 && options.allowPartialManual !== true) {
       projectNumberingManualConfirmPending.value = true
-      projectNumberingPreviewMessage.value = previewResult.rows.length > 0 ? '' : '当前尚未点击任何点位编号。'
-      projectNumberingMessage.value = `当前还有 ${previewResult.unnumberedCount} 个点位未编号。继续应用后，未编号点位将保持无编号状态。`
+      projectNumberingMessage.value = `当前还有 ${numberingResult.unnumberedCount} 个点位未编号。继续应用后，未编号点位将保持无编号状态。`
       return
     }
   } else if (normalizedDraft.mode === 'road') {
-    previewResult = buildRoadProjectNumberingRows(projectNumberingSelectedProjectId.value, normalizedDraft)
-    numberMap = previewResult.numberMap
-    projectNumberingPreviewRows.value = previewResult.rows
-    projectNumberingPreviewMessage.value = previewResult.error || (previewResult.rows.length > 0 ? '' : '当前项目没有可编号的 GPS 点位。')
-    if (previewResult.error || previewResult.rows.length === 0) {
-      projectNumberingMessage.value = projectNumberingPreviewMessage.value
+    numberingResult = buildRoadProjectNumberingRows(projectNumberingSelectedProjectId.value, normalizedDraft)
+    numberMap = numberingResult.numberMap
+    if (numberingResult.error || numberingResult.rows.length === 0) {
+      projectNumberingMessage.value = numberingResult.error || '当前项目没有可编号的 GPS 点位。'
       return
     }
   }
@@ -2101,7 +1997,6 @@ function resetCurrentProjectNumberingDraft() {
   }
   stopProjectNumberingManualSession({ refresh: false })
   stopProjectNumberingRoadEditing({ refresh: false })
-  clearProjectNumberingPreview()
   projectNumberingMessage.value = '已恢复当前项目原始编号设置草稿。'
   refreshProjectNumberingMapLabels()
   updateProjectNumberingRoadOverlay()
@@ -10005,9 +9900,6 @@ watch(projectNumberingDraft, () => {
   if (projectNumberingDraft.value.mode !== 'road' && projectNumberingRoadEditingActive.value) {
     stopProjectNumberingRoadEditing()
   }
-  if (projectNumberingPreviewRows.value.length > 0 || projectNumberingPreviewMessage.value) {
-    previewProjectNumbering({ silent: true })
-  }
   if (projectNumberingManualActive.value) {
     refreshProjectNumberingMapLabels()
   }
@@ -13083,14 +12975,6 @@ onBeforeUnmount(() => {
                   <div class="map-point-numbering-actions">
                     <button
                       type="button"
-                      class="light-btn small-btn"
-                      :disabled="!projectNumberingProject"
-                      @click="previewProjectNumbering()"
-                    >
-                      预览编号
-                    </button>
-                    <button
-                      type="button"
                       class="primary-btn small-btn"
                       :disabled="!projectNumberingProject"
                       @click="saveProjectNumberingDraft"
@@ -13115,32 +12999,6 @@ onBeforeUnmount(() => {
                       <button type="button" class="light-btn small-btn" @click="returnToProjectNumberingManualSession">
                         返回继续编号
                       </button>
-                    </div>
-                  </div>
-                  <div
-                    v-if="projectNumberingPreviewMessage || projectNumberingPreviewRows.length > 0"
-                    class="map-point-numbering-preview"
-                  >
-                    <p v-if="projectNumberingPreviewMessage" class="map-point-numbering-preview-empty">
-                      {{ projectNumberingPreviewMessage }}
-                    </p>
-                    <div v-else class="map-point-numbering-preview-list">
-                      <div class="map-point-numbering-preview-row map-point-numbering-preview-head">
-                        <span>原编号</span>
-                        <span>照片名</span>
-                        <span>新编号</span>
-                        <span>状态</span>
-                      </div>
-                      <div
-                        v-for="row in projectNumberingPreviewRows"
-                        :key="row.assetKey"
-                        class="map-point-numbering-preview-row"
-                      >
-                        <span>{{ row.originalNumber || '-' }}</span>
-                        <span :title="row.filename">{{ row.filename }}</span>
-                        <strong>{{ row.newNumber }}</strong>
-                        <span>{{ row.status || '-' }}</span>
-                      </div>
                     </div>
                   </div>
                   <p v-if="projectNumberingMessage" class="map-point-numbering-message">{{ projectNumberingMessage }}</p>
