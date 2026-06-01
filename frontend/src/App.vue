@@ -915,6 +915,7 @@ function defaultProjectNumberingSettings() {
     digits: 3,
     roadStartId: '',
     roadEndId: '',
+    roadWaypoints: [],
   }
 }
 
@@ -937,6 +938,7 @@ function normalizeProjectNumberingSettings(value = {}) {
     manualOrder: normalizeProjectNumberingOrder(source.manualOrder),
     roadStartId: String(source.roadStartId || '').trim(),
     roadEndId: String(source.roadEndId || '').trim(),
+    roadWaypoints: normalizeProjectNumberingWaypoints(source.roadWaypoints),
   }
 }
 
@@ -968,6 +970,31 @@ function normalizeProjectNumberingOrder(value = []) {
   }
 
   return result
+}
+
+function normalizeProjectNumberingWaypoints(value = []) {
+  if (!Array.isArray(value)) {
+    return []
+  }
+
+  return value
+    .map((item) => {
+      const longitude = Number(item?.longitude ?? item?.lng)
+      const latitude = Number(item?.latitude ?? item?.lat)
+      if (
+        !Number.isFinite(longitude)
+        || !Number.isFinite(latitude)
+        || longitude < -180
+        || longitude > 180
+        || latitude < -90
+        || latitude > 90
+      ) {
+        return null
+      }
+
+      return { longitude, latitude }
+    })
+    .filter(Boolean)
 }
 
 function projectNumberingKey(projectId) {
@@ -1208,12 +1235,105 @@ function projectNumberingRoadAssetText(assetId, fallback = '未选择') {
   return asset ? `${assetFilename(asset)}（#${asset?.id || projectNumberingAssetKey(asset)}）` : fallback
 }
 
+function projectNumberingRoadWaypointText(waypoint, index) {
+  const normalized = normalizeProjectNumberingWaypoints([waypoint])[0]
+  if (!normalized) {
+    return `拐点 ${index + 1}`
+  }
+
+  return `拐点 ${index + 1}：${normalized.latitude.toFixed(6)}, ${normalized.longitude.toFixed(6)}`
+}
+
+function roadNumberingAssetLonLat(asset) {
+  if (!asset || !isValidMapAsset(asset)) {
+    return null
+  }
+
+  const latitude = parseCoordinate(asset.latitude)
+  const longitude = parseCoordinate(asset.longitude)
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+    return null
+  }
+
+  return { latitude, longitude }
+}
+
+function buildProjectNumberingRoadPathPoints(projectId, draft) {
+  const normalizedDraft = normalizeProjectNumberingSettings(draft)
+  const startAsset = projectNumberingRoadAssetById(normalizedDraft.roadStartId, projectId)
+  const endAsset = projectNumberingRoadAssetById(normalizedDraft.roadEndId, projectId)
+  const startPoint = roadNumberingAssetLonLat(startAsset)
+  const endPoint = roadNumberingAssetLonLat(endAsset)
+  const waypoints = normalizeProjectNumberingWaypoints(normalizedDraft.roadWaypoints)
+
+  return {
+    startAsset,
+    endAsset,
+    startPoint,
+    endPoint,
+    waypoints,
+    points: [
+      ...(startPoint ? [startPoint] : []),
+      ...waypoints,
+      ...(endPoint ? [endPoint] : []),
+    ],
+  }
+}
+
+function projectPointOnRoadPath(point, pathPoints) {
+  if (!point || !Array.isArray(pathPoints) || pathPoints.length < 2) {
+    return null
+  }
+
+  let best = null
+  let cumulative = 0
+  for (let index = 0; index < pathPoints.length - 1; index += 1) {
+    const start = pathPoints[index]
+    const end = pathPoints[index + 1]
+    const dx = end.longitude - start.longitude
+    const dy = end.latitude - start.latitude
+    const segmentLengthSquared = dx * dx + dy * dy
+    const segmentLength = Math.sqrt(segmentLengthSquared)
+    if (!Number.isFinite(segmentLengthSquared) || segmentLengthSquared <= 0 || !Number.isFinite(segmentLength)) {
+      continue
+    }
+
+    const rawT = ((point.longitude - start.longitude) * dx + (point.latitude - start.latitude) * dy) / segmentLengthSquared
+    const t = Math.max(0, Math.min(1, rawT))
+    const projectedLongitude = start.longitude + dx * t
+    const projectedLatitude = start.latitude + dy * t
+    const offsetLongitude = point.longitude - projectedLongitude
+    const offsetLatitude = point.latitude - projectedLatitude
+    const distanceSquared = offsetLongitude * offsetLongitude + offsetLatitude * offsetLatitude
+    const along = cumulative + segmentLength * t
+
+    if (!best || distanceSquared < best.distanceSquared - 1e-18 || (
+      Math.abs(distanceSquared - best.distanceSquared) <= 1e-18 && along < best.along
+    )) {
+      best = {
+        along,
+        distanceSquared,
+        segmentIndex: index,
+      }
+    }
+
+    cumulative += segmentLength
+  }
+
+  return best
+}
+
 function buildRoadProjectNumberingRows(projectId = projectNumberingSelectedProjectId.value, draft = projectNumberingDraft.value) {
   const normalizedDraft = normalizeProjectNumberingSettings(draft)
   const assets = projectNumberingCurrentProjectAssets(projectId)
   const originalNumberMap = projectNumberingOriginalNumberMap(projectId)
-  const startAsset = projectNumberingRoadAssetById(normalizedDraft.roadStartId, projectId)
-  const endAsset = projectNumberingRoadAssetById(normalizedDraft.roadEndId, projectId)
+  const {
+    startAsset,
+    endAsset,
+    startPoint,
+    endPoint,
+    points: pathPoints,
+  } = buildProjectNumberingRoadPathPoints(projectId, normalizedDraft)
 
   if (assets.length < 2) {
     return {
@@ -1223,7 +1343,7 @@ function buildRoadProjectNumberingRows(projectId = projectNumberingSelectedProje
     }
   }
 
-  if (!startAsset || !endAsset) {
+  if (!startAsset || !endAsset || !startPoint || !endPoint) {
     return {
       rows: [],
       numberMap: {},
@@ -1241,15 +1361,14 @@ function buildRoadProjectNumberingRows(projectId = projectNumberingSelectedProje
     }
   }
 
-  const startLat = parseCoordinate(startAsset.latitude)
-  const startLng = parseCoordinate(startAsset.longitude)
-  const endLat = parseCoordinate(endAsset.latitude)
-  const endLng = parseCoordinate(endAsset.longitude)
-  const dx = endLng - startLng
-  const dy = endLat - startLat
-  const lengthSquared = dx * dx + dy * dy
+  const validSegmentCount = pathPoints.slice(1).reduce((count, point, index) => {
+    const previous = pathPoints[index]
+    const dx = point.longitude - previous.longitude
+    const dy = point.latitude - previous.latitude
+    return count + (dx * dx + dy * dy > 0 ? 1 : 0)
+  }, 0)
 
-  if (!Number.isFinite(lengthSquared) || lengthSquared <= 0) {
+  if (validSegmentCount === 0) {
     return {
       rows: [],
       numberMap: {},
@@ -1263,23 +1382,19 @@ function buildRoadProjectNumberingRows(projectId = projectNumberingSelectedProje
     : 3
 
   const sortedAssets = [...assets].sort((left, right) => {
-    const leftProjection = (parseCoordinate(left.longitude) - startLng) * dx + (parseCoordinate(left.latitude) - startLat) * dy
-    const rightProjection = (parseCoordinate(right.longitude) - startLng) * dx + (parseCoordinate(right.latitude) - startLat) * dy
-    const delta = leftProjection - rightProjection
+    const leftMeasure = projectPointOnRoadPath(roadNumberingAssetLonLat(left), pathPoints)
+    const rightMeasure = projectPointOnRoadPath(roadNumberingAssetLonLat(right), pathPoints)
+    const leftAlong = leftMeasure?.along ?? Number.MAX_SAFE_INTEGER
+    const rightAlong = rightMeasure?.along ?? Number.MAX_SAFE_INTEGER
+    const delta = leftAlong - rightAlong
     if (Math.abs(delta) > 0.000000000001) {
       return delta
     }
 
-    const leftDistance = distanceMetersBetweenCoordinates(
-      { latitude: startLat, longitude: startLng },
-      { latitude: parseCoordinate(left.latitude), longitude: parseCoordinate(left.longitude) },
-    )
-    const rightDistance = distanceMetersBetweenCoordinates(
-      { latitude: startLat, longitude: startLng },
-      { latitude: parseCoordinate(right.latitude), longitude: parseCoordinate(right.longitude) },
-    )
-    if (Math.abs(leftDistance - rightDistance) > 0.001) {
-      return leftDistance - rightDistance
+    const distanceDelta = (leftMeasure?.distanceSquared ?? Number.MAX_SAFE_INTEGER)
+      - (rightMeasure?.distanceSquared ?? Number.MAX_SAFE_INTEGER)
+    if (Math.abs(distanceDelta) > 0.000000000001) {
+      return distanceDelta
     }
 
     const filenameCompare = assetFilename(left).localeCompare(assetFilename(right), 'zh-CN', {
@@ -1663,7 +1778,12 @@ function startProjectNumberingRoadPick(mode) {
 
   stopProjectNumberingManualSession({ refresh: false })
   startProjectNumberingRoadEditing()
-  projectNumberingRoadPickMode.value = mode === 'end' ? 'end' : 'start'
+  projectNumberingRoadPickMode.value = mode === 'end' ? 'end' : mode === 'waypoint' ? 'waypoint' : 'start'
+  if (projectNumberingRoadPickMode.value === 'waypoint') {
+    projectNumberingMessage.value = '请在地图上点击任意位置添加道路拐点。'
+    refreshProjectNumberingMapLabels()
+    return
+  }
   projectNumberingMessage.value = projectNumberingRoadPickMode.value === 'start'
     ? '请在地图上点击当前项目点位作为起点。'
     : '请在地图上点击当前项目另一个点位作为终点。'
@@ -1676,10 +1796,30 @@ function clearProjectNumberingRoadSelection() {
     ...projectNumberingDraft.value,
     roadStartId: '',
     roadEndId: '',
+    roadWaypoints: [],
   }
   stopProjectNumberingRoadPick()
   clearProjectNumberingPreview()
   projectNumberingMessage.value = '已清除当前项目起终点。'
+  updateProjectNumberingRoadOverlay()
+  refreshProjectNumberingMapLabels()
+}
+
+function undoProjectNumberingRoadWaypoint() {
+  const waypoints = normalizeProjectNumberingWaypoints(projectNumberingDraft.value.roadWaypoints)
+  if (waypoints.length === 0) {
+    projectNumberingMessage.value = '暂无可撤销拐点。'
+    return
+  }
+
+  startProjectNumberingRoadEditing()
+  projectNumberingDraft.value = {
+    ...projectNumberingDraft.value,
+    roadWaypoints: waypoints.slice(0, -1),
+  }
+  stopProjectNumberingRoadPick()
+  clearProjectNumberingPreview()
+  projectNumberingMessage.value = '已撤销最后一个道路拐点。'
   updateProjectNumberingRoadOverlay()
   refreshProjectNumberingMapLabels()
 }
@@ -1713,6 +1853,29 @@ function projectNumberingRoadCandidateAssetsFromClickAssets(assets = []) {
 function handleProjectNumberingRoadMapClick(event) {
   if (!projectNumberingRoadPickMode.value || !mapInstance) {
     return false
+  }
+
+  if (projectNumberingRoadPickMode.value === 'waypoint') {
+    const lonLat = toLonLat(event.coordinate)
+    const longitude = Number(lonLat?.[0])
+    const latitude = Number(lonLat?.[1])
+    if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) {
+      projectNumberingMessage.value = '无法读取拐点坐标，请重新点击地图。'
+      return true
+    }
+
+    startProjectNumberingRoadEditing()
+    const waypoints = normalizeProjectNumberingWaypoints(projectNumberingDraft.value.roadWaypoints)
+    projectNumberingDraft.value = {
+      ...projectNumberingDraft.value,
+      roadWaypoints: [...waypoints, { longitude, latitude }],
+    }
+    stopProjectNumberingRoadPick()
+    clearProjectNumberingPreview()
+    projectNumberingMessage.value = `已添加拐点 ${waypoints.length + 1}。`
+    updateProjectNumberingRoadOverlay()
+    refreshProjectNumberingMapLabels()
+    return true
   }
 
   let hitAssets = []
@@ -1896,6 +2059,7 @@ function saveProjectNumberingDraft(options = {}) {
       manualOrder,
       roadStartId: normalizedDraft.roadStartId,
       roadEndId: normalizedDraft.roadEndId,
+      roadWaypoints: normalizedDraft.roadWaypoints,
       updatedAt: new Date().toISOString(),
     },
   }
@@ -2000,6 +2164,27 @@ const projectNumberingRoadStartText = computed(() => {
 
 const projectNumberingRoadEndText = computed(() => {
   return projectNumberingRoadAssetText(projectNumberingDraft.value.roadEndId, '未选择终点')
+})
+
+const projectNumberingRoadWaypointCountText = computed(() => {
+  const count = normalizeProjectNumberingWaypoints(projectNumberingDraft.value.roadWaypoints).length
+  return count > 0 ? `${count} 个拐点` : '未添加拐点'
+})
+
+const projectNumberingRoadPathText = computed(() => {
+  const draft = normalizeProjectNumberingSettings(projectNumberingDraft.value)
+  const parts = []
+  if (draft.roadStartId) {
+    parts.push(`起点：${projectNumberingRoadAssetText(draft.roadStartId, '未选择')}`)
+  }
+  draft.roadWaypoints.forEach((waypoint, index) => {
+    parts.push(projectNumberingRoadWaypointText(waypoint, index))
+  })
+  if (draft.roadEndId) {
+    parts.push(`终点：${projectNumberingRoadAssetText(draft.roadEndId, '未选择')}`)
+  }
+
+  return parts.length > 0 ? parts.join(' → ') : '尚未设置道路路径'
 })
 
 const projectNumberingRoadStatusText = computed(() => {
@@ -4587,17 +4772,19 @@ function projectNumberingRoadFeatureStyle(feature) {
   }
 
   const isStart = type === 'start'
+  const isWaypoint = type === 'waypoint'
+  const label = feature.get('road_numbering_label')
   return new Style({
     image: new CircleStyle({
-      radius: 12,
-      fill: new Fill({ color: isStart ? '#16a34a' : '#dc2626' }),
+      radius: isWaypoint ? 10 : 12,
+      fill: new Fill({ color: isStart ? '#16a34a' : isWaypoint ? '#f59e0b' : '#dc2626' }),
       stroke: new Stroke({ color: '#ffffff', width: 3 }),
     }),
     text: new Text({
-      text: isStart ? '起' : '终',
-      font: '800 13px sans-serif',
+      text: label || (isStart ? '起' : '终'),
+      font: isWaypoint ? '800 11px sans-serif' : '800 13px sans-serif',
       fill: new Fill({ color: '#ffffff' }),
-      stroke: new Stroke({ color: isStart ? '#166534' : '#991b1b', width: 2 }),
+      stroke: new Stroke({ color: isStart ? '#166534' : isWaypoint ? '#92400e' : '#991b1b', width: 2 }),
       offsetY: 0,
     }),
   })
@@ -4653,10 +4840,17 @@ function updateProjectNumberingRoadOverlay() {
   const endAsset = projectNumberingRoadAssetById(draft.roadEndId, projectId)
   const startCoordinate = roadNumberingAssetCoordinate(startAsset)
   const endCoordinate = roadNumberingAssetCoordinate(endAsset)
+  const waypointCoordinates = normalizeProjectNumberingWaypoints(draft.roadWaypoints)
+    .map((waypoint) => fromLonLat([waypoint.longitude, waypoint.latitude]))
+  const pathCoordinates = [
+    ...(startCoordinate ? [startCoordinate] : []),
+    ...waypointCoordinates,
+    ...(endCoordinate ? [endCoordinate] : []),
+  ]
 
-  if (startCoordinate && endCoordinate) {
+  if (pathCoordinates.length >= 2) {
     const lineFeature = new Feature({
-      geometry: new LineString([startCoordinate, endCoordinate]),
+      geometry: new LineString(pathCoordinates),
     })
     lineFeature.set('road_numbering_type', 'line')
     projectNumberingRoadSource.addFeature(lineFeature)
@@ -4669,6 +4863,15 @@ function updateProjectNumberingRoadOverlay() {
     startFeature.set('road_numbering_type', 'start')
     projectNumberingRoadSource.addFeature(startFeature)
   }
+
+  waypointCoordinates.forEach((coordinate, index) => {
+    const waypointFeature = new Feature({
+      geometry: new Point(coordinate),
+    })
+    waypointFeature.set('road_numbering_type', 'waypoint')
+    waypointFeature.set('road_numbering_label', `拐${index + 1}`)
+    projectNumberingRoadSource.addFeature(waypointFeature)
+  })
 
   if (endCoordinate) {
     const endFeature = new Feature({
@@ -12827,7 +13030,11 @@ onBeforeUnmount(() => {
                     <p class="map-point-numbering-road-status">{{ projectNumberingRoadStatusText }}</p>
                     <div class="map-point-numbering-road-points">
                       <span><strong>起点：</strong>{{ projectNumberingRoadStartText }}</span>
+                      <span><strong>拐点：</strong>{{ projectNumberingRoadWaypointCountText }}</span>
                       <span><strong>终点：</strong>{{ projectNumberingRoadEndText }}</span>
+                      <span class="map-point-numbering-road-path" :title="projectNumberingRoadPathText">
+                        <strong>当前路径：</strong>{{ projectNumberingRoadPathText }}
+                      </span>
                     </div>
                     <div class="map-point-numbering-actions">
                       <button
@@ -12842,6 +13049,22 @@ onBeforeUnmount(() => {
                         type="button"
                         class="light-btn small-btn"
                         :disabled="!projectNumberingProject"
+                        @click="startProjectNumberingRoadPick('waypoint')"
+                      >
+                        {{ projectNumberingRoadPickMode === 'waypoint' ? '正在添加拐点' : '添加拐点' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="light-btn small-btn"
+                        :disabled="!projectNumberingProject || normalizeProjectNumberingWaypoints(projectNumberingDraft.roadWaypoints).length === 0"
+                        @click="undoProjectNumberingRoadWaypoint"
+                      >
+                        撤销拐点
+                      </button>
+                      <button
+                        type="button"
+                        class="light-btn small-btn"
+                        :disabled="!projectNumberingProject"
                         @click="startProjectNumberingRoadPick('end')"
                       >
                         {{ projectNumberingRoadPickMode === 'end' ? '正在选择终点' : '选择终点' }}
@@ -12849,10 +13072,10 @@ onBeforeUnmount(() => {
                       <button
                         type="button"
                         class="light-btn small-btn"
-                        :disabled="!projectNumberingProject || (!projectNumberingDraft.roadStartId && !projectNumberingDraft.roadEndId)"
+                        :disabled="!projectNumberingProject || (!projectNumberingDraft.roadStartId && !projectNumberingDraft.roadEndId && normalizeProjectNumberingWaypoints(projectNumberingDraft.roadWaypoints).length === 0)"
                         @click="clearProjectNumberingRoadSelection"
                       >
-                        清除起终点
+                        清除路径
                       </button>
                     </div>
                   </div>

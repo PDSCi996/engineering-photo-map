@@ -2661,6 +2661,11 @@ select:focus {
   white-space: nowrap;
 }
 
+.map-point-numbering-road-points .map-point-numbering-road-path {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .map-point-numbering-confirm {
   display: grid;
   gap: 8px;
