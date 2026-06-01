@@ -63,6 +63,8 @@ let mapMarkerLayer = null
 let mapBaseLayer = null
 let manualGpsSource = null
 let manualGpsLayer = null
+let projectNumberingRoadSource = null
+let projectNumberingRoadLayer = null
 let mapClickReady = false
 let maplibreInstance = null
 let maplibreLoaderPromise = null
@@ -578,6 +580,9 @@ const projectNumberingManualActive = ref(false)
 const projectNumberingManualProjectId = ref(null)
 const projectNumberingManualOrder = ref([])
 const projectNumberingManualConfirmPending = ref(false)
+const projectNumberingRoadPickMode = ref(null)
+const projectNumberingRoadEditingActive = ref(false)
+const projectNumberingRoadEditingProjectId = ref(null)
 
 const markerClusterStatusText = computed(() => {
   return markerClusterOptions.value.enabled ? `开启 / ${markerClusterOptions.value.radiusMeters}米` : '关闭'
@@ -908,6 +913,8 @@ function defaultProjectNumberingSettings() {
     direction: 'south-to-north',
     startNumber: 1,
     digits: 3,
+    roadStartId: '',
+    roadEndId: '',
   }
 }
 
@@ -928,6 +935,8 @@ function normalizeProjectNumberingSettings(value = {}) {
     digits,
     numberMap: normalizeProjectNumberingMap(source.numberMap),
     manualOrder: normalizeProjectNumberingOrder(source.manualOrder),
+    roadStartId: String(source.roadStartId || '').trim(),
+    roadEndId: String(source.roadEndId || '').trim(),
   }
 }
 
@@ -1013,6 +1022,7 @@ function clearProjectNumberingPreview() {
 
 function loadProjectNumberingDraft(projectId) {
   stopProjectNumberingManualSession({ refresh: false })
+  stopProjectNumberingRoadEditing({ refresh: false })
   projectNumberingSettings.value = loadProjectNumberingSettings()
   projectNumberingSelectedProjectId.value = Number(projectId) || null
   projectNumberingDraft.value = {
@@ -1020,6 +1030,7 @@ function loadProjectNumberingDraft(projectId) {
   }
   projectNumberingMessage.value = ''
   clearProjectNumberingPreview()
+  updateProjectNumberingRoadOverlay()
 }
 
 function preferredProjectNumberingProjectId() {
@@ -1172,12 +1183,140 @@ function buildProjectNumberingRows(projectId = projectNumberingSelectedProjectId
       originalNumber: originalNumberMap.get(assetKey) || '',
       filename: assetFilename(asset),
       newNumber: String(startNumber + index).padStart(digits, '0'),
+      status: '将参与编号',
     }
   }).filter((row) => row.assetKey)
 
   return {
     rows,
     numberMap: Object.fromEntries(rows.map((row) => [row.assetKey, row.newNumber])),
+  }
+}
+
+function projectNumberingRoadAssetById(assetId, projectId = projectNumberingSelectedProjectId.value) {
+  const key = String(assetId || '').trim()
+  if (!key) {
+    return null
+  }
+
+  return projectNumberingCurrentProjectAssets(projectId)
+    .find((asset) => projectNumberingAssetKey(asset) === key) || null
+}
+
+function projectNumberingRoadAssetText(assetId, fallback = '未选择') {
+  const asset = projectNumberingRoadAssetById(assetId)
+  return asset ? `${assetFilename(asset)}（#${asset?.id || projectNumberingAssetKey(asset)}）` : fallback
+}
+
+function buildRoadProjectNumberingRows(projectId = projectNumberingSelectedProjectId.value, draft = projectNumberingDraft.value) {
+  const normalizedDraft = normalizeProjectNumberingSettings(draft)
+  const assets = projectNumberingCurrentProjectAssets(projectId)
+  const originalNumberMap = projectNumberingOriginalNumberMap(projectId)
+  const startAsset = projectNumberingRoadAssetById(normalizedDraft.roadStartId, projectId)
+  const endAsset = projectNumberingRoadAssetById(normalizedDraft.roadEndId, projectId)
+
+  if (assets.length < 2) {
+    return {
+      rows: [],
+      numberMap: {},
+      error: '当前项目点位不足，无法沿道路方向编号。',
+    }
+  }
+
+  if (!startAsset || !endAsset) {
+    return {
+      rows: [],
+      numberMap: {},
+      error: '请先选择起点和终点。',
+    }
+  }
+
+  const startKey = projectNumberingAssetKey(startAsset)
+  const endKey = projectNumberingAssetKey(endAsset)
+  if (startKey === endKey) {
+    return {
+      rows: [],
+      numberMap: {},
+      error: '起点和终点不能相同。',
+    }
+  }
+
+  const startLat = parseCoordinate(startAsset.latitude)
+  const startLng = parseCoordinate(startAsset.longitude)
+  const endLat = parseCoordinate(endAsset.latitude)
+  const endLng = parseCoordinate(endAsset.longitude)
+  const dx = endLng - startLng
+  const dy = endLat - startLat
+  const lengthSquared = dx * dx + dy * dy
+
+  if (!Number.isFinite(lengthSquared) || lengthSquared <= 0) {
+    return {
+      rows: [],
+      numberMap: {},
+      error: '起点和终点坐标过近，无法计算道路方向。',
+    }
+  }
+
+  const startNumber = Math.max(1, Math.floor(Number(normalizedDraft.startNumber || 1)))
+  const digits = projectNumberingDigitOptions.includes(Number(normalizedDraft.digits))
+    ? Number(normalizedDraft.digits)
+    : 3
+
+  const sortedAssets = [...assets].sort((left, right) => {
+    const leftProjection = (parseCoordinate(left.longitude) - startLng) * dx + (parseCoordinate(left.latitude) - startLat) * dy
+    const rightProjection = (parseCoordinate(right.longitude) - startLng) * dx + (parseCoordinate(right.latitude) - startLat) * dy
+    const delta = leftProjection - rightProjection
+    if (Math.abs(delta) > 0.000000000001) {
+      return delta
+    }
+
+    const leftDistance = distanceMetersBetweenCoordinates(
+      { latitude: startLat, longitude: startLng },
+      { latitude: parseCoordinate(left.latitude), longitude: parseCoordinate(left.longitude) },
+    )
+    const rightDistance = distanceMetersBetweenCoordinates(
+      { latitude: startLat, longitude: startLng },
+      { latitude: parseCoordinate(right.latitude), longitude: parseCoordinate(right.longitude) },
+    )
+    if (Math.abs(leftDistance - rightDistance) > 0.001) {
+      return leftDistance - rightDistance
+    }
+
+    const filenameCompare = assetFilename(left).localeCompare(assetFilename(right), 'zh-CN', {
+      numeric: true,
+      sensitivity: 'base',
+    })
+    if (filenameCompare !== 0) {
+      return filenameCompare
+    }
+
+    return projectNumberingAssetKey(left).localeCompare(projectNumberingAssetKey(right), 'zh-CN', {
+      numeric: true,
+      sensitivity: 'base',
+    })
+  })
+
+  const rows = sortedAssets.map((asset, index) => {
+    const assetKey = projectNumberingAssetKey(asset)
+    const status = assetKey === startKey
+      ? '起点'
+      : assetKey === endKey
+        ? '终点'
+        : '将参与编号'
+    return {
+      assetKey,
+      originalNumber: originalNumberMap.get(assetKey) || '',
+      filename: assetFilename(asset),
+      newNumber: String(startNumber + index).padStart(digits, '0'),
+      status,
+    }
+  }).filter((row) => row.assetKey)
+
+  return {
+    rows,
+    numberMap: Object.fromEntries(rows.map((row) => [row.assetKey, row.newNumber])),
+    startKey,
+    endKey,
   }
 }
 
@@ -1239,6 +1378,7 @@ function buildManualProjectNumberingRows(
       originalNumber: originalNumberMap.get(assetKey) || '',
       filename: assetFilename(asset),
       newNumber: projectNumberingManualSequenceNumber(index, draft),
+      status: '已手工排序',
     }
   })
 
@@ -1272,6 +1412,21 @@ function previewManualProjectNumbering(options = {}) {
   return result
 }
 
+function previewRoadProjectNumbering(options = {}) {
+  const silent = Boolean(options.silent)
+  const result = buildRoadProjectNumberingRows(projectNumberingSelectedProjectId.value, projectNumberingDraft.value)
+  projectNumberingPreviewRows.value = result.rows
+  projectNumberingPreviewMessage.value = result.error || (result.rows.length > 0 ? '' : '当前项目没有可编号的 GPS 点位。')
+
+  if (!silent) {
+    projectNumberingMessage.value = result.error
+      ? result.error
+      : '道路方向编号预览已生成，点击“应用编号”后才会更新地图标签。'
+  }
+
+  return result
+}
+
 function previewProjectNumbering(options = {}) {
   const silent = Boolean(options.silent)
   const key = projectNumberingKey(projectNumberingSelectedProjectId.value)
@@ -1288,9 +1443,13 @@ function previewProjectNumbering(options = {}) {
     return previewManualProjectNumbering(options)
   }
 
+  if (projectNumberingDraft.value.mode === 'road') {
+    return previewRoadProjectNumbering(options)
+  }
+
   if (projectNumberingDraft.value.mode !== 'direction') {
     projectNumberingPreviewRows.value = []
-    projectNumberingPreviewMessage.value = '本轮仅支持“方向自动编号”的预览与应用。'
+    projectNumberingPreviewMessage.value = '本轮仅支持“方向自动编号”“手工点击编号”和“沿道路方向编号”的预览与应用。'
     if (!silent) {
       projectNumberingMessage.value = projectNumberingPreviewMessage.value
     }
@@ -1334,6 +1493,7 @@ function startProjectNumberingManualSession() {
     }
   }
 
+  stopProjectNumberingRoadPick()
   const result = buildManualProjectNumberingRows(projectNumberingSelectedProjectId.value, projectNumberingDraft.value)
   projectNumberingManualProjectId.value = Number(projectNumberingSelectedProjectId.value)
   projectNumberingManualOrder.value = result.manualOrder
@@ -1420,8 +1580,12 @@ function handleProjectNumberingManualMapClick(event) {
 
   let hitAssets = []
   mapInstance.forEachFeatureAtPixel(event.pixel, (feature) => {
-    hitAssets = clusteredFeatureAssets(feature)
-    return true
+    const assets = clusteredFeatureAssets(feature)
+    if (assets.length > 0) {
+      hitAssets = assets
+      return true
+    }
+    return false
   })
 
   const candidates = projectNumberingManualCandidateAssetsFromClickAssets(hitAssets)
@@ -1443,6 +1607,162 @@ function handleProjectNumberingManualMapClick(event) {
   const newNumber = projectNumberingManualSequenceNumber(projectNumberingManualOrder.value.length - 1)
   previewManualProjectNumbering({ silent: true })
   projectNumberingMessage.value = `${assetFilename(targetAsset)} 已编号为 ${newNumber}。`
+  refreshProjectNumberingMapLabels()
+  return true
+}
+
+function projectNumberingRoadEditingProjectKey() {
+  return projectNumberingKey(projectNumberingRoadEditingProjectId.value)
+}
+
+function isProjectNumberingRoadEditingActiveForProject(projectId = projectNumberingSelectedProjectId.value) {
+  const activeKey = projectNumberingRoadEditingProjectKey()
+  const projectKey = projectNumberingKey(projectId)
+  return projectNumberingRoadEditingActive.value && activeKey && activeKey === projectKey
+}
+
+function stopProjectNumberingRoadPick() {
+  projectNumberingRoadPickMode.value = null
+}
+
+function startProjectNumberingRoadEditing() {
+  const projectId = Number(projectNumberingSelectedProjectId.value)
+  if (!projectId) {
+    return false
+  }
+
+  projectNumberingRoadEditingActive.value = true
+  projectNumberingRoadEditingProjectId.value = projectId
+  return true
+}
+
+function stopProjectNumberingRoadEditing(options = {}) {
+  const refresh = options.refresh !== false
+  projectNumberingRoadPickMode.value = null
+  projectNumberingRoadEditingActive.value = false
+  projectNumberingRoadEditingProjectId.value = null
+  updateProjectNumberingRoadOverlay()
+  if (refresh) {
+    refreshProjectNumberingMapLabels()
+  }
+}
+
+function startProjectNumberingRoadPick(mode) {
+  const key = projectNumberingKey(projectNumberingSelectedProjectId.value)
+  if (!key) {
+    projectNumberingMessage.value = '请先选择一个项目。'
+    return
+  }
+
+  if (projectNumberingDraft.value.mode !== 'road') {
+    projectNumberingDraft.value = {
+      ...projectNumberingDraft.value,
+      mode: 'road',
+    }
+  }
+
+  stopProjectNumberingManualSession({ refresh: false })
+  startProjectNumberingRoadEditing()
+  projectNumberingRoadPickMode.value = mode === 'end' ? 'end' : 'start'
+  projectNumberingMessage.value = projectNumberingRoadPickMode.value === 'start'
+    ? '请在地图上点击当前项目点位作为起点。'
+    : '请在地图上点击当前项目另一个点位作为终点。'
+  refreshProjectNumberingMapLabels()
+}
+
+function clearProjectNumberingRoadSelection() {
+  startProjectNumberingRoadEditing()
+  projectNumberingDraft.value = {
+    ...projectNumberingDraft.value,
+    roadStartId: '',
+    roadEndId: '',
+  }
+  stopProjectNumberingRoadPick()
+  clearProjectNumberingPreview()
+  projectNumberingMessage.value = '已清除当前项目起终点。'
+  updateProjectNumberingRoadOverlay()
+  refreshProjectNumberingMapLabels()
+}
+
+function projectNumberingRoadCandidateAssetsFromClickAssets(assets = []) {
+  const projectId = Number(projectNumberingSelectedProjectId.value)
+  if (!projectId) {
+    return []
+  }
+
+  const orderIndex = new globalThis.Map(
+    projectNumberingCurrentProjectAssets(projectId).map((asset, index) => [projectNumberingAssetKey(asset), index]),
+  )
+
+  return (assets || [])
+    .filter((asset) => Number(assetProjectId(asset)) === projectId && isValidMapAsset(asset))
+    .sort((left, right) => {
+      const leftIndex = orderIndex.get(projectNumberingAssetKey(left)) ?? Number.MAX_SAFE_INTEGER
+      const rightIndex = orderIndex.get(projectNumberingAssetKey(right)) ?? Number.MAX_SAFE_INTEGER
+      if (leftIndex !== rightIndex) {
+        return leftIndex - rightIndex
+      }
+
+      return assetFilename(left).localeCompare(assetFilename(right), 'zh-CN', {
+        numeric: true,
+        sensitivity: 'base',
+      })
+    })
+}
+
+function handleProjectNumberingRoadMapClick(event) {
+  if (!projectNumberingRoadPickMode.value || !mapInstance) {
+    return false
+  }
+
+  let hitAssets = []
+  mapInstance.forEachFeatureAtPixel(event.pixel, (feature) => {
+    const assets = clusteredFeatureAssets(feature)
+    if (assets.length > 0) {
+      hitAssets = assets
+      return true
+    }
+    return false
+  })
+
+  const candidates = projectNumberingRoadCandidateAssetsFromClickAssets(hitAssets)
+  if (candidates.length === 0) {
+    projectNumberingMessage.value = '请点击当前项目的 GPS 点位选择起点或终点。'
+    return true
+  }
+
+  const targetAsset = candidates[0]
+  const targetKey = projectNumberingAssetKey(targetAsset)
+  if (!targetKey) {
+    projectNumberingMessage.value = '该点位缺少稳定标识，不能作为起终点。'
+    return true
+  }
+
+  if (projectNumberingRoadPickMode.value === 'start') {
+    if (targetKey === projectNumberingDraft.value.roadEndId) {
+      projectNumberingMessage.value = '起点和终点不能相同。'
+      return true
+    }
+    projectNumberingDraft.value = {
+      ...projectNumberingDraft.value,
+      roadStartId: targetKey,
+    }
+    projectNumberingMessage.value = `已选择起点：${assetFilename(targetAsset)}。`
+  } else {
+    if (targetKey === projectNumberingDraft.value.roadStartId) {
+      projectNumberingMessage.value = '起点和终点不能相同。'
+      return true
+    }
+    projectNumberingDraft.value = {
+      ...projectNumberingDraft.value,
+      roadEndId: targetKey,
+    }
+    projectNumberingMessage.value = `已选择终点：${assetFilename(targetAsset)}。`
+  }
+
+  stopProjectNumberingRoadPick()
+  clearProjectNumberingPreview()
+  updateProjectNumberingRoadOverlay()
   refreshProjectNumberingMapLabels()
   return true
 }
@@ -1473,6 +1793,14 @@ function projectNumberingNumberStatusForAsset(asset) {
     }
   }
 
+  if (isProjectNumberingRoadEditingActiveForProject(assetProjectId(asset))) {
+    return {
+      number: '',
+      suppressOriginal: true,
+      manualState: '',
+    }
+  }
+
   const settings = projectNumberingSettings.value?.[projectKey]
   const number = String(settings?.numberMap?.[assetKey] || '').trim()
   if (settings?.mode === 'manual') {
@@ -1480,6 +1808,14 @@ function projectNumberingNumberStatusForAsset(asset) {
       number,
       suppressOriginal: true,
       manualState: number ? '' : 'manual-unnumbered',
+    }
+  }
+
+  if (settings?.mode === 'road') {
+    return {
+      number,
+      suppressOriginal: true,
+      manualState: '',
     }
   }
 
@@ -1541,6 +1877,15 @@ function saveProjectNumberingDraft(options = {}) {
       projectNumberingMessage.value = `当前还有 ${previewResult.unnumberedCount} 个点位未编号。继续应用后，未编号点位将保持无编号状态。`
       return
     }
+  } else if (normalizedDraft.mode === 'road') {
+    previewResult = buildRoadProjectNumberingRows(projectNumberingSelectedProjectId.value, normalizedDraft)
+    numberMap = previewResult.numberMap
+    projectNumberingPreviewRows.value = previewResult.rows
+    projectNumberingPreviewMessage.value = previewResult.error || (previewResult.rows.length > 0 ? '' : '当前项目没有可编号的 GPS 点位。')
+    if (previewResult.error || previewResult.rows.length === 0) {
+      projectNumberingMessage.value = projectNumberingPreviewMessage.value
+      return
+    }
   }
 
   const nextSettings = {
@@ -1549,6 +1894,8 @@ function saveProjectNumberingDraft(options = {}) {
       ...normalizedDraft,
       numberMap,
       manualOrder,
+      roadStartId: normalizedDraft.roadStartId,
+      roadEndId: normalizedDraft.roadEndId,
       updatedAt: new Date().toISOString(),
     },
   }
@@ -1561,11 +1908,17 @@ function saveProjectNumberingDraft(options = {}) {
     ? '已应用当前项目方向编号。'
     : normalizedDraft.mode === 'manual'
       ? '已应用当前项目手工点击编号。'
-    : '当前项目点位编号设置草稿已保存到本机浏览器。'
+      : normalizedDraft.mode === 'road'
+        ? '已应用当前项目道路方向编号。'
+        : '当前项目点位编号设置草稿已保存到本机浏览器。'
   if (normalizedDraft.mode === 'manual') {
     stopProjectNumberingManualSession({ refresh: false })
   }
+  if (normalizedDraft.mode === 'road') {
+    stopProjectNumberingRoadEditing({ refresh: false })
+  }
   refreshProjectNumberingMapLabels()
+  updateProjectNumberingRoadOverlay()
 }
 
 function resetCurrentProjectNumberingDraft() {
@@ -1583,9 +1936,11 @@ function resetCurrentProjectNumberingDraft() {
     ...defaultProjectNumberingSettings(),
   }
   stopProjectNumberingManualSession({ refresh: false })
+  stopProjectNumberingRoadEditing({ refresh: false })
   clearProjectNumberingPreview()
   projectNumberingMessage.value = '已恢复当前项目原始编号设置草稿。'
   refreshProjectNumberingMapLabels()
+  updateProjectNumberingRoadOverlay()
 }
 
 function showProjectNumberingPlaceholder(message) {
@@ -1637,6 +1992,37 @@ const projectNumberingManualProgressText = computed(() => {
     : normalizeProjectNumberingOrder(projectNumberingDraft.value.manualOrder).length
 
   return `已编号：${Math.min(count, total)} / ${total}`
+})
+
+const projectNumberingRoadStartText = computed(() => {
+  return projectNumberingRoadAssetText(projectNumberingDraft.value.roadStartId, '未选择起点')
+})
+
+const projectNumberingRoadEndText = computed(() => {
+  return projectNumberingRoadAssetText(projectNumberingDraft.value.roadEndId, '未选择终点')
+})
+
+const projectNumberingRoadStatusText = computed(() => {
+  const total = projectNumberingCurrentProjectAssets(projectNumberingSelectedProjectId.value).length
+  if (!projectNumberingProject.value) {
+    return '暂无可设置项目。'
+  }
+  if (total < 2) {
+    return '当前项目点位不足，无法沿道路方向编号。'
+  }
+  if (!projectNumberingDraft.value.roadStartId && !projectNumberingDraft.value.roadEndId) {
+    return `可参与排序点位：${total} 个。请先选择起点和终点。`
+  }
+  if (!projectNumberingDraft.value.roadStartId) {
+    return `可参与排序点位：${total} 个。请继续选择起点。`
+  }
+  if (!projectNumberingDraft.value.roadEndId) {
+    return `可参与排序点位：${total} 个。请继续选择终点。`
+  }
+  if (projectNumberingDraft.value.roadStartId === projectNumberingDraft.value.roadEndId) {
+    return '起点和终点不能相同。'
+  }
+  return `可参与排序点位：${total} 个。已选择起点和终点，可预览或应用编号。`
 })
 
 function photoProjectOptionLabel(project) {
@@ -4188,6 +4574,111 @@ function updateManualGpsDraftMarker(coordinate) {
   manualGpsSource.addFeature(feature)
 }
 
+function projectNumberingRoadFeatureStyle(feature) {
+  const type = feature.get('road_numbering_type')
+  if (type === 'line') {
+    return new Style({
+      stroke: new Stroke({
+        color: 'rgba(22, 163, 74, 0.82)',
+        width: 2,
+        lineDash: [8, 6],
+      }),
+    })
+  }
+
+  const isStart = type === 'start'
+  return new Style({
+    image: new CircleStyle({
+      radius: 12,
+      fill: new Fill({ color: isStart ? '#16a34a' : '#dc2626' }),
+      stroke: new Stroke({ color: '#ffffff', width: 3 }),
+    }),
+    text: new Text({
+      text: isStart ? '起' : '终',
+      font: '800 13px sans-serif',
+      fill: new Fill({ color: '#ffffff' }),
+      stroke: new Stroke({ color: isStart ? '#166534' : '#991b1b', width: 2 }),
+      offsetY: 0,
+    }),
+  })
+}
+
+function ensureProjectNumberingRoadLayer() {
+  if (!projectNumberingRoadSource) {
+    projectNumberingRoadSource = new VectorSource()
+  }
+
+  if (!projectNumberingRoadLayer) {
+    projectNumberingRoadLayer = new VectorLayer({
+      source: projectNumberingRoadSource,
+      style: projectNumberingRoadFeatureStyle,
+    })
+    projectNumberingRoadLayer.setZIndex(90)
+  }
+
+  if (mapInstance && !mapInstance.getLayers().getArray().includes(projectNumberingRoadLayer)) {
+    mapInstance.addLayer(projectNumberingRoadLayer)
+  }
+}
+
+function roadNumberingAssetCoordinate(asset) {
+  if (!asset || !isValidMapAsset(asset)) {
+    return null
+  }
+
+  const latitude = parseCoordinate(asset.latitude)
+  const longitude = parseCoordinate(asset.longitude)
+  return fromLonLat([longitude, latitude])
+}
+
+function updateProjectNumberingRoadOverlay() {
+  if (!mapInstance) {
+    return
+  }
+
+  ensureProjectNumberingRoadLayer()
+  if (!projectNumberingRoadSource) {
+    return
+  }
+
+  projectNumberingRoadSource.clear()
+  const projectId = projectNumberingSelectedProjectId.value
+  const draft = normalizeProjectNumberingSettings(projectNumberingDraft.value)
+  const shouldShow = isProjectNumberingRoadEditingActiveForProject(projectId)
+  if (!shouldShow || !projectId) {
+    return
+  }
+
+  const startAsset = projectNumberingRoadAssetById(draft.roadStartId, projectId)
+  const endAsset = projectNumberingRoadAssetById(draft.roadEndId, projectId)
+  const startCoordinate = roadNumberingAssetCoordinate(startAsset)
+  const endCoordinate = roadNumberingAssetCoordinate(endAsset)
+
+  if (startCoordinate && endCoordinate) {
+    const lineFeature = new Feature({
+      geometry: new LineString([startCoordinate, endCoordinate]),
+    })
+    lineFeature.set('road_numbering_type', 'line')
+    projectNumberingRoadSource.addFeature(lineFeature)
+  }
+
+  if (startCoordinate) {
+    const startFeature = new Feature({
+      geometry: new Point(startCoordinate),
+    })
+    startFeature.set('road_numbering_type', 'start')
+    projectNumberingRoadSource.addFeature(startFeature)
+  }
+
+  if (endCoordinate) {
+    const endFeature = new Feature({
+      geometry: new Point(endCoordinate),
+    })
+    endFeature.set('road_numbering_type', 'end')
+    projectNumberingRoadSource.addFeature(endFeature)
+  }
+}
+
 function setupMapClickHandler() {
   if (!mapInstance || mapClickReady) {
     return
@@ -4224,6 +4715,11 @@ function setupMapClickHandler() {
       return
     }
 
+    if (projectNumberingRoadPickMode.value) {
+      handleProjectNumberingRoadMapClick(event)
+      return
+    }
+
     if (projectNumberingManualActive.value) {
       handleProjectNumberingManualMapClick(event)
       return
@@ -4232,8 +4728,12 @@ function setupMapClickHandler() {
     let selectedAssets = []
 
     mapInstance.forEachFeatureAtPixel(event.pixel, (feature) => {
-      selectedAssets = clusteredFeatureAssets(feature)
-      return true
+      const assets = clusteredFeatureAssets(feature)
+      if (assets.length > 0) {
+        selectedAssets = assets
+        return true
+      }
+      return false
     })
 
     if (selectedAssets.length > 1) {
@@ -4244,7 +4744,7 @@ function setupMapClickHandler() {
   })
 
   mapInstance.on('pointerdown', (event) => {
-    if (!markerLabelManualOptions.value.enabled || manualGpsAsset.value) {
+    if (!markerLabelManualOptions.value.enabled || manualGpsAsset.value || projectNumberingRoadPickMode.value) {
       return
     }
 
@@ -4274,6 +4774,11 @@ function setupMapClickHandler() {
     }
 
     if (projectNumberingManualActive.value) {
+      target.style.cursor = 'crosshair'
+      return
+    }
+
+    if (projectNumberingRoadPickMode.value) {
       target.style.cursor = 'crosshair'
       return
     }
@@ -4363,6 +4868,7 @@ function updateMapMarkers(shouldFit = false) {
   }
 
   updateVisibleClusterStats()
+  updateProjectNumberingRoadOverlay()
   refreshMapSize()
 }
 
@@ -9293,12 +9799,16 @@ watch(projectNumberingDraft, () => {
   if (projectNumberingDraft.value.mode !== 'manual' && projectNumberingManualActive.value) {
     stopProjectNumberingManualSession()
   }
+  if (projectNumberingDraft.value.mode !== 'road' && projectNumberingRoadEditingActive.value) {
+    stopProjectNumberingRoadEditing()
+  }
   if (projectNumberingPreviewRows.value.length > 0 || projectNumberingPreviewMessage.value) {
     previewProjectNumbering({ silent: true })
   }
   if (projectNumberingManualActive.value) {
     refreshProjectNumberingMapLabels()
   }
+  updateProjectNumberingRoadOverlay()
 }, { deep: true })
 
 function selectAsset(asset) {
@@ -10963,6 +11473,10 @@ onBeforeUnmount(() => {
     manualGpsSource.clear()
   }
 
+  if (projectNumberingRoadSource) {
+    projectNumberingRoadSource.clear()
+  }
+
   if (markerLabelViewportDblClickHandler && mapInstance?.getViewport?.()) {
     mapInstance.getViewport().removeEventListener('dblclick', markerLabelViewportDblClickHandler, true)
     markerLabelViewportDblClickHandler = null
@@ -12222,7 +12736,7 @@ onBeforeUnmount(() => {
                   <p v-if="projectNumberingDraft.mode === 'keep'" class="panel-muted">保持当前编号：不重新排序，沿用当前系统已有编号。</p>
                   <p v-else-if="projectNumberingDraft.mode === 'direction'" class="panel-muted">方向自动编号：按当前项目有 GPS 的照片坐标排序，应用后更新地图标签编号。</p>
                   <p v-else-if="projectNumberingDraft.mode === 'manual'" class="panel-muted">手工点击编号：进入后按顺序点击当前项目点位，应用后保存为本机显示编号。</p>
-                  <p v-else class="panel-muted">沿道路方向编号：本轮只做 UI，占位功能后续启用。</p>
+                  <p v-else class="panel-muted">沿道路方向编号：选择起点和终点后，按起点到终点的直线方向投影排序编号。</p>
 
                   <label class="map-marker-label-row">
                     <span>排序方向</span>
@@ -12309,11 +12823,37 @@ onBeforeUnmount(() => {
                   </div>
 
                   <div v-if="projectNumberingDraft.mode === 'road'" class="map-point-numbering-placeholder">
-                    <p>沿道路方向编号将在后续版本启用。后续可选择起点和终点，按道路方向自动排序编号。</p>
+                    <p>沿道路方向编号：选择当前项目中的起点和终点，系统按起点到终点方向对 GPS 点位排序。</p>
+                    <p class="map-point-numbering-road-status">{{ projectNumberingRoadStatusText }}</p>
+                    <div class="map-point-numbering-road-points">
+                      <span><strong>起点：</strong>{{ projectNumberingRoadStartText }}</span>
+                      <span><strong>终点：</strong>{{ projectNumberingRoadEndText }}</span>
+                    </div>
                     <div class="map-point-numbering-actions">
-                      <button type="button" class="light-btn small-btn" disabled>选择起点</button>
-                      <button type="button" class="light-btn small-btn" disabled>选择终点</button>
-                      <button type="button" class="light-btn small-btn" disabled>清除起终点</button>
+                      <button
+                        type="button"
+                        class="light-btn small-btn"
+                        :disabled="!projectNumberingProject"
+                        @click="startProjectNumberingRoadPick('start')"
+                      >
+                        {{ projectNumberingRoadPickMode === 'start' ? '正在选择起点' : '选择起点' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="light-btn small-btn"
+                        :disabled="!projectNumberingProject"
+                        @click="startProjectNumberingRoadPick('end')"
+                      >
+                        {{ projectNumberingRoadPickMode === 'end' ? '正在选择终点' : '选择终点' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="light-btn small-btn"
+                        :disabled="!projectNumberingProject || (!projectNumberingDraft.roadStartId && !projectNumberingDraft.roadEndId)"
+                        @click="clearProjectNumberingRoadSelection"
+                      >
+                        清除起终点
+                      </button>
                     </div>
                   </div>
 
@@ -12366,6 +12906,7 @@ onBeforeUnmount(() => {
                         <span>原编号</span>
                         <span>照片名</span>
                         <span>新编号</span>
+                        <span>状态</span>
                       </div>
                       <div
                         v-for="row in projectNumberingPreviewRows"
@@ -12375,6 +12916,7 @@ onBeforeUnmount(() => {
                         <span>{{ row.originalNumber || '-' }}</span>
                         <span :title="row.filename">{{ row.filename }}</span>
                         <strong>{{ row.newNumber }}</strong>
+                        <span>{{ row.status || '-' }}</span>
                       </div>
                     </div>
                   </div>

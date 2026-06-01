@@ -2634,6 +2634,33 @@ select:focus {
   font-weight: 700;
 }
 
+.map-point-numbering-road-status {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #ecfdf5;
+  color: #166534;
+  font-weight: 700;
+}
+
+.map-point-numbering-road-points {
+  display: grid;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid #dbeafe;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.map-point-numbering-road-points span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .map-point-numbering-confirm {
   display: grid;
   gap: 8px;
@@ -2683,7 +2710,7 @@ select:focus {
 
 .map-point-numbering-preview-row {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr) 52px;
+  grid-template-columns: 52px minmax(0, 1fr) 52px 58px;
   align-items: center;
   gap: 6px;
   padding: 4px 5px;
