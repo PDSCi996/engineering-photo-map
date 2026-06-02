@@ -775,7 +775,40 @@ const printPhotoProjectId = ref(null)
 const printPhotoAssets = ref([])
 const printPhotoAssetsLoading = ref(false)
 const printPhotoLoadMessage = ref('')
-const printPhotoSelectionByProject = ref({})
+const ASSET_PRINT_SELECTION_STORAGE_KEY = 'photoMapAssetPrintSelectionSettings'
+function normalizeAssetPrintSelectionSettings(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {}
+  }
+
+  const normalized = {}
+  Object.entries(value).forEach(([projectKey, projectValue]) => {
+    if (!projectKey || !projectValue || typeof projectValue !== 'object' || Array.isArray(projectValue)) {
+      return
+    }
+
+    const projectSelection = {}
+    Object.entries(projectValue).forEach(([assetKey, selected]) => {
+      if (!assetKey) {
+        return
+      }
+      projectSelection[String(assetKey)] = selected !== false
+    })
+    normalized[String(projectKey)] = projectSelection
+  })
+
+  return normalized
+}
+
+function loadAssetPrintSelectionSettings() {
+  try {
+    return normalizeAssetPrintSelectionSettings(JSON.parse(window.localStorage.getItem(ASSET_PRINT_SELECTION_STORAGE_KEY) || '{}'))
+  } catch {
+    return {}
+  }
+}
+
+const printPhotoSelectionByProject = ref(loadAssetPrintSelectionSettings())
 const printPhotoViewMode = ref('all')
 let printPhotoLoadRequestId = 0
 
@@ -2301,15 +2334,28 @@ const assetStats = computed(() => {
   }
 })
 
+const currentPhotoPrintSelectionSummary = computed(() => {
+  return projectPrintSelectionSummary(selectedPhotoProjectId.value, assets.value)
+})
+
+function toggleCurrentAssetPrintSelected(asset) {
+  toggleAssetPrintSelected(asset, selectedPhotoProjectId.value || assetProjectId(asset))
+}
+
+function selectAllCurrentProjectPrintAssets() {
+  selectAllProjectPrintAssets(selectedPhotoProjectId.value, assets.value)
+}
+
 
 
 const mapPointStats = computed(() => {
-  const valid = mapAssets.value.filter((item) => isValidMapAsset(item)).length
+  const selectedMapAssets = mapDisplayAssets(mapAssets.value)
+  const valid = selectedMapAssets.filter((item) => isValidMapAsset(item)).length
 
   return {
-    total: mapAssets.value.length,
+    total: selectedMapAssets.length,
     valid,
-    invalid: mapAssets.value.length - valid,
+    invalid: selectedMapAssets.length - valid,
   }
 })
 
@@ -2499,7 +2545,7 @@ function startRemarkDialogDrag(event) {
 }
 
 const mapGroupStats = computed(() => {
-  const groups = buildMapAssetGroups(mapAssets.value)
+  const groups = buildMapAssetGroups(mapDisplayAssets(mapAssets.value))
 
   return {
     groups: groups.length,
@@ -4434,6 +4480,7 @@ function buildMapAssetMarkerItems(assetList = []) {
 
 function buildDisplayMarkerGroups(assetList = []) {
   const markerItems = buildMapAssetMarkerItems(assetList)
+    .filter((item) => isAssetPrintSelected(item.asset, assetProjectId(item.asset)))
 
   if (!markerClusterOptions.value.enabled) {
     return markerItems.map((item) => ({
@@ -4476,6 +4523,10 @@ function buildDisplayMarkerGroups(assetList = []) {
   }
 
   return groups
+}
+
+function mapDisplayAssets(assetList = []) {
+  return (assetList || []).filter((asset) => isAssetPrintSelected(asset, assetProjectId(asset)))
 }
 
 function assetCoordinateText(item) {
@@ -5016,7 +5067,7 @@ async function zoomToSelectedProjectPoints() {
   }
 
   await loadMapAssets(null, { fit: false })
-  const fitted = fitMapToAssetList(mapAssets.value)
+  const fitted = fitMapToAssetList(mapDisplayAssets(mapAssets.value))
 
   if (!fitted) {
     projectMessage.value = '当前已勾选项目暂无可定位点位。'
@@ -5030,7 +5081,7 @@ async function zoomToProjectPoints(project) {
 
   try {
     const projectAssets = await fetchMapAssetsForProject(project.id)
-    const fitted = fitMapToAssetList(projectAssets)
+    const fitted = fitMapToAssetList(mapDisplayAssets(projectAssets))
 
     if (!fitted) {
       projectMessage.value = `项目“${project.name}”暂无可定位点位。`
@@ -5101,7 +5152,7 @@ async function loadMapAssets(projectId = null, options = {}) {
   try {
     const results = await Promise.all(projectIds.map((id) => fetchMapAssetsForProject(id)))
     mapAssets.value = results.flat()
-    const validCount = mapAssets.value.filter((item) => isValidMapAsset(item)).length
+    const validCount = mapDisplayAssets(mapAssets.value).filter((item) => isValidMapAsset(item)).length
     mapAssetsMessage.value = `地图点位已加载：${validCount} 个有效 GPS 点位，显示范围：${projectIds.length} 个项目。`
 
     await nextTick()
@@ -7183,9 +7234,12 @@ function buildPrintPhotoLabelLookups(sourceAssets = []) {
   }
 }
 
-function buildPrintPhotoPages(sourceAssets, layout) {
+function buildPrintPhotoPages(sourceAssets, layout, lookupAssets = null) {
   const perPage = printPhotoPerPage(layout)
-  const { sortLookup, labelLookup } = buildPrintPhotoLabelLookups(sourceAssets)
+  const labelSourceAssets = Array.isArray(lookupAssets) && lookupAssets.length > 0
+    ? lookupAssets
+    : ((printPhotoAssets.value || []).length > 0 ? printPhotoAssets.value : sourceAssets)
+  const { sortLookup, labelLookup } = buildPrintPhotoLabelLookups(labelSourceAssets)
   const sortedAssets = [...sourceAssets]
     .map((asset) => {
       const assetKey = projectNumberingAssetKey(asset)
@@ -7215,6 +7269,123 @@ function printPhotoProjectKey(projectId = printPhotoProjectId.value) {
   return numericId ? String(numericId) : ''
 }
 
+function assetPrintSelectionProjectKey(projectId) {
+  return printPhotoProjectKey(projectId)
+}
+
+function saveAssetPrintSelectionSettings(settings = printPhotoSelectionByProject.value) {
+  try {
+    window.localStorage.setItem(ASSET_PRINT_SELECTION_STORAGE_KEY, JSON.stringify(normalizeAssetPrintSelectionSettings(settings)))
+  } catch {
+    // Local display/print selection is a frontend-only draft; storage failure should not block normal use.
+  }
+}
+
+function assetPrintSelectedSettingsForProject(projectId) {
+  const projectKey = assetPrintSelectionProjectKey(projectId)
+  return projectKey ? (printPhotoSelectionByProject.value?.[projectKey] || {}) : {}
+}
+
+function isAssetPrintSelected(asset, projectId = assetProjectId(asset)) {
+  const assetKey = printPhotoAssetKey(asset)
+  const projectKey = assetPrintSelectionProjectKey(projectId || assetProjectId(asset))
+  if (!assetKey || !projectKey) {
+    return true
+  }
+
+  const projectSelection = assetPrintSelectedSettingsForProject(projectKey)
+  return Object.prototype.hasOwnProperty.call(projectSelection, assetKey)
+    ? projectSelection[assetKey] !== false
+    : true
+}
+
+function setAssetPrintSelectedByKey(projectId, assetKey, selected, options = {}) {
+  const { persist = true, refresh = true } = options
+  const projectKey = assetPrintSelectionProjectKey(projectId)
+  const normalizedAssetKey = String(assetKey || '')
+  if (!projectKey || !normalizedAssetKey) {
+    return
+  }
+
+  const nextProjectSelection = {
+    ...(printPhotoSelectionByProject.value?.[projectKey] || {}),
+  }
+
+  if (selected === false) {
+    nextProjectSelection[normalizedAssetKey] = false
+  } else {
+    delete nextProjectSelection[normalizedAssetKey]
+  }
+
+  const nextSettings = {
+    ...(printPhotoSelectionByProject.value || {}),
+  }
+
+  if (Object.keys(nextProjectSelection).length > 0) {
+    nextSettings[projectKey] = nextProjectSelection
+  } else {
+    delete nextSettings[projectKey]
+  }
+
+  printPhotoSelectionByProject.value = nextSettings
+  if (persist) {
+    saveAssetPrintSelectionSettings(nextSettings)
+  }
+  if (refresh) {
+    refreshMapAfterAssetPrintSelectionChange()
+  }
+}
+
+function setAssetPrintSelected(projectId, asset, selected) {
+  setAssetPrintSelectedByKey(projectId || assetProjectId(asset), printPhotoAssetKey(asset), selected)
+}
+
+function toggleAssetPrintSelected(asset, projectId = assetProjectId(asset)) {
+  setAssetPrintSelected(projectId, asset, !isAssetPrintSelected(asset, projectId))
+}
+
+function selectAllProjectPrintAssets(projectId, sourceAssets = []) {
+  ;(sourceAssets || []).forEach((asset) => {
+    setAssetPrintSelectedByKey(projectId || assetProjectId(asset), printPhotoAssetKey(asset), true, { persist: false, refresh: false })
+  })
+  saveAssetPrintSelectionSettings()
+  refreshMapAfterAssetPrintSelectionChange()
+}
+
+function clearAllProjectPrintAssets(projectId, sourceAssets = []) {
+  ;(sourceAssets || []).forEach((asset) => {
+    setAssetPrintSelectedByKey(projectId || assetProjectId(asset), printPhotoAssetKey(asset), false, { persist: false, refresh: false })
+  })
+  saveAssetPrintSelectionSettings()
+  refreshMapAfterAssetPrintSelectionChange()
+}
+
+function invertProjectPrintAssets(projectId, sourceAssets = []) {
+  ;(sourceAssets || []).forEach((asset) => {
+    const targetProjectId = projectId || assetProjectId(asset)
+    setAssetPrintSelectedByKey(targetProjectId, printPhotoAssetKey(asset), !isAssetPrintSelected(asset, targetProjectId), { persist: false, refresh: false })
+  })
+  saveAssetPrintSelectionSettings()
+  refreshMapAfterAssetPrintSelectionChange()
+}
+
+function selectedPrintAssetCount(projectId, sourceAssets = []) {
+  return (sourceAssets || []).filter((asset) => isAssetPrintSelected(asset, projectId || assetProjectId(asset))).length
+}
+
+function projectPrintSelectionSummary(projectId, sourceAssets = []) {
+  const total = (sourceAssets || []).length
+  return {
+    total,
+    selected: selectedPrintAssetCount(projectId, sourceAssets),
+  }
+}
+
+function refreshMapAfterAssetPrintSelectionChange() {
+  markerCountStyleCache.clear()
+  updateMapMarkers(false)
+}
+
 const printPhotoProject = computed(() => {
   const numericId = Number(printPhotoProjectId.value)
   return projects.value.find((project) => Number(project.id) === numericId) || null
@@ -7225,29 +7396,25 @@ const printPhotoProjectName = computed(() => {
 })
 
 function printPhotoProjectSelectionSet(projectId = printPhotoProjectId.value) {
-  const projectKey = printPhotoProjectKey(projectId)
-  return new Set(projectKey ? (printPhotoSelectionByProject.value[projectKey] || []) : [])
+  return new Set((printPhotoAssets.value || [])
+    .filter((asset) => isAssetPrintSelected(asset, projectId || assetProjectId(asset)))
+    .map((asset) => printPhotoAssetKey(asset))
+    .filter(Boolean))
 }
 
 function setPrintPhotoProjectSelection(projectId, assetKeys) {
-  const projectKey = printPhotoProjectKey(projectId)
-  if (!projectKey) {
-    return
-  }
-
-  printPhotoSelectionByProject.value = {
-    ...printPhotoSelectionByProject.value,
-    [projectKey]: [...new Set(assetKeys.filter(Boolean).map((key) => String(key)))],
-  }
+  const selectedKeys = new Set((assetKeys || []).filter(Boolean).map((key) => String(key)))
+  ;(printPhotoAssets.value || []).forEach((asset) => {
+    const assetKey = printPhotoAssetKey(asset)
+    setAssetPrintSelectedByKey(projectId || assetProjectId(asset), assetKey, selectedKeys.has(assetKey), { persist: false, refresh: false })
+  })
+  saveAssetPrintSelectionSettings()
+  refreshMapAfterAssetPrintSelectionChange()
 }
 
 function ensurePrintPhotoProjectSelection(projectId, sourceAssets = printPhotoAssets.value) {
-  const projectKey = printPhotoProjectKey(projectId)
-  if (!projectKey || Object.prototype.hasOwnProperty.call(printPhotoSelectionByProject.value, projectKey)) {
-    return
-  }
-
-  setPrintPhotoProjectSelection(projectId, sourceAssets.map((asset) => printPhotoAssetKey(asset)))
+  void projectId
+  void sourceAssets
 }
 
 const printPhotoSelectedAssetKeys = computed(() => {
@@ -7255,8 +7422,7 @@ const printPhotoSelectedAssetKeys = computed(() => {
 })
 
 function isPrintPhotoAssetSelected(asset) {
-  const assetKey = printPhotoAssetKey(asset)
-  return Boolean(assetKey && printPhotoSelectedAssetKeys.value.has(assetKey))
+  return isAssetPrintSelected(asset, printPhotoProjectId.value || assetProjectId(asset))
 }
 
 const printPhotoSelectedAssets = computed(() => {
@@ -7324,34 +7490,19 @@ function setPrintPhotoViewMode(mode) {
 }
 
 function selectAllPrintPhotos() {
-  setPrintPhotoProjectSelection(printPhotoProjectId.value, printPhotoAssets.value.map((asset) => printPhotoAssetKey(asset)))
+  selectAllProjectPrintAssets(printPhotoProjectId.value, printPhotoAssets.value)
 }
 
 function clearAllPrintPhotos() {
-  setPrintPhotoProjectSelection(printPhotoProjectId.value, [])
+  clearAllProjectPrintAssets(printPhotoProjectId.value, printPhotoAssets.value)
 }
 
 function invertPrintPhotos() {
-  const selectedKeys = printPhotoProjectSelectionSet(printPhotoProjectId.value)
-  const inverted = printPhotoAssets.value
-    .map((asset) => printPhotoAssetKey(asset))
-    .filter((key) => key && !selectedKeys.has(key))
-  setPrintPhotoProjectSelection(printPhotoProjectId.value, inverted)
+  invertProjectPrintAssets(printPhotoProjectId.value, printPhotoAssets.value)
 }
 
 function togglePrintPhotoAssetSelection(asset) {
-  const assetKey = printPhotoAssetKey(asset)
-  if (!assetKey) {
-    return
-  }
-
-  const selectedKeys = printPhotoProjectSelectionSet(printPhotoProjectId.value)
-  if (selectedKeys.has(assetKey)) {
-    selectedKeys.delete(assetKey)
-  } else {
-    selectedKeys.add(assetKey)
-  }
-  setPrintPhotoProjectSelection(printPhotoProjectId.value, [...selectedKeys])
+  toggleAssetPrintSelected(asset, printPhotoProjectId.value || assetProjectId(asset))
 }
 
 async function loadPrintPhotoProject(projectId) {
@@ -7392,7 +7543,6 @@ function handlePrintPhotoProjectChange(projectId) {
 }
 
 async function openPrintPhotoListPreview() {
-  printPhotoSelectionByProject.value = {}
   printPhotoViewMode.value = 'all'
   printPhotoLoadMessage.value = ''
   const createdAt = new Date().toLocaleString('zh-CN', { hour12: false })
@@ -7432,7 +7582,6 @@ function closePrintPhotoPreview() {
   printPhotoProjectId.value = null
   printPhotoAssets.value = []
   printPhotoAssetsLoading.value = false
-  printPhotoSelectionByProject.value = {}
   printPhotoLoadMessage.value = ''
   printPhotoViewMode.value = 'all'
 }
@@ -12498,11 +12647,22 @@ onBeforeUnmount(() => {
               <div v-else-if="!selectedPhotoProjectId" class="empty-box">请先选择项目。</div>
               <div v-else-if="filteredAssets.length === 0" class="empty-box">当前项目暂无照片。</div>
 
+              <div v-if="selectedPhotoProjectId" class="photo-print-selection-row">
+                <span>显示/打印：{{ currentPhotoPrintSelectionSummary.selected }} / {{ currentPhotoPrintSelectionSummary.total }} 张</span>
+                <button class="light-btn small-btn" :disabled="currentPhotoPrintSelectionSummary.total < 1" @click="selectAllCurrentProjectPrintAssets">恢复全选</button>
+              </div>
+
               <div
                 v-for="asset in filteredAssets"
                 :id="assetDomId(asset)"
                 :key="asset.id"
-                :class="['photo-card', { 'photo-card-selected': isSelectedAsset(asset) }]"
+                :class="[
+                  'photo-card',
+                  {
+                    'photo-card-selected': isSelectedAsset(asset),
+                    'photo-card-print-unselected': !isAssetPrintSelected(asset, selectedPhotoProjectId || assetProjectId(asset)),
+                  },
+                ]"
                 :title="assetFilename(asset)"
                 @click="selectSidebarAsset(asset)"
               >
@@ -12528,6 +12688,13 @@ onBeforeUnmount(() => {
                       {{ isAssetExpanded(asset.id) ? '收起' : '详情' }}
                     </button>
                     <button class="danger-btn small-btn" title="删除照片到回收站" @click.stop="openAssetDeleteDialog(asset)">删除</button>
+                    <label class="photo-print-select-toggle" title="显示/打印" @click.stop>
+                      <input
+                        type="checkbox"
+                        :checked="isAssetPrintSelected(asset, selectedPhotoProjectId || assetProjectId(asset))"
+                        @change.stop="toggleCurrentAssetPrintSelected(asset)"
+                      />
+                    </label>
                   </div>
                 </div>
 

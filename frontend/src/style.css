@@ -1757,6 +1757,28 @@ select:focus {
   color: #1d4ed8;
 }
 
+.photo-print-selection-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 4px 0 8px;
+  padding: 6px 8px;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  background: #eff6ff;
+  color: #1e3a8a;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.photo-print-selection-row .small-btn {
+  min-height: 22px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 10px;
+}
+
 .stats-line {
   color: #475569;
   font-size: 12px;
@@ -1764,6 +1786,7 @@ select:focus {
 }
 
 .photo-card {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(118px, 45%) minmax(0, 1fr);
   gap: 8px;
@@ -1786,6 +1809,45 @@ select:focus {
   border-color: #f97316;
   background: #fff7ed;
   box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.16), 0 12px 28px rgba(15, 23, 42, 0.08);
+}
+
+.photo-card-print-unselected {
+  opacity: 0.52;
+  background: #f8fafc;
+  filter: grayscale(0.38);
+}
+
+.photo-card-print-unselected:hover {
+  opacity: 0.72;
+}
+
+.photo-print-select-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid rgba(148, 163, 184, 0.46);
+  border-radius: 7px;
+  background: #ffffff;
+  color: #334155;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.photo-print-select-toggle:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.photo-print-select-toggle input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: #2563eb;
 }
 
 .photo-card .photo-thumb-button {
