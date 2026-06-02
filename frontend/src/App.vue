@@ -820,9 +820,7 @@ const printMapCompactOptionText = computed(() => {
 
 const printPhotoOptionText = computed(() => {
   const orientationText = printPhotoOptions.value.orientation === 'landscape' ? '横向' : '纵向'
-  const infoText = printPhotoOptions.value.includeInfo ? '含照片信息' : '仅照片'
-  const pageText = printPhotoOptions.value.includePageNo ? '含页码' : '无页码'
-  return `${printPhotoOptions.value.paperSize} / ${orientationText} / ${printPhotoOptions.value.layout} / ${infoText} / ${pageText}`
+  return `${printPhotoOptions.value.paperSize} / ${orientationText} / ${printPhotoOptions.value.layout}`
 })
 
 const currentProjectName = computed(() => {
@@ -6904,8 +6902,50 @@ function printPaperDimensions(paperSize, orientation) {
   }
 }
 
+function formatAssetPrintNumber(asset, value) {
+  const text = String(value || '').trim()
+  const projectName = markerProjectName(asset)
+  if (
+    ['project_point', 'project_sequence'].includes(markerLabelOptions.value.mode)
+    && projectName
+    && projectName !== '未分项目'
+    && /^\d+$/.test(text)
+  ) {
+    return `${projectName}${text}`
+  }
+  return text || '-'
+}
+
+function rawAssetPrintNumber(asset, fallback = '') {
+  if (!asset) {
+    return ''
+  }
+
+  const numberingStatus = projectNumberingNumberStatusForAsset(asset)
+  const explicitNumber = String(numberingStatus.number || '').trim()
+  if (explicitNumber) {
+    return explicitNumber
+  }
+
+  if (numberingStatus.suppressOriginal) {
+    return ''
+  }
+
+  return String(asset?.point_no || asset?.display_index || asset?.map_label || fallback || '').trim()
+}
+
 function assetPrintNo(asset, index = 0) {
-  return asset?.point_no || asset?.display_index || asset?.map_label || index + 1
+  if (!asset) {
+    return '-'
+  }
+
+  const printNumber = String(asset?.__printDisplayNumber || '').trim()
+  if (printNumber) {
+    return printNumber
+  }
+
+  const rawNumber = rawAssetPrintNumber(asset, index + 1)
+  return rawNumber ? formatAssetPrintNumber(asset, paddedMarkerNumber(rawNumber)) : '-'
 }
 
 function assetPrintSourceText(asset) {
@@ -6915,7 +6955,7 @@ function assetPrintSourceText(asset) {
 
 function formatPrintDate(value) {
   const text = formatDate(value)
-  return text === '-' ? '无拍摄时间' : text
+  return text === '-' ? '-' : text
 }
 
 function assetPrintGpsStatusText(asset) {
@@ -6975,9 +7015,105 @@ function printPhotoDensityClass(layout) {
   return 'density-normal'
 }
 
+function printPhotoNumberSortKey(displayNumber) {
+  const text = String(displayNumber || '').trim()
+  if (!text || text === '-') {
+    return {
+      unnumbered: true,
+      numeric: Number.POSITIVE_INFINITY,
+    }
+  }
+
+  const matches = text.match(/\d+/g)
+  if (!matches || matches.length === 0) {
+    return {
+      unnumbered: true,
+      numeric: Number.POSITIVE_INFINITY,
+    }
+  }
+
+  return {
+    unnumbered: false,
+    numeric: Number(matches[matches.length - 1]),
+  }
+}
+
+function printPhotoTimeSortValue(asset) {
+  const timestamp = assetShotTimestamp(asset)
+  return Number.isFinite(timestamp) ? timestamp : Number.POSITIVE_INFINITY
+}
+
+function comparePrintPhotoAssets(left, right) {
+  const leftKey = printPhotoNumberSortKey(left?.__printDisplayNumber)
+  const rightKey = printPhotoNumberSortKey(right?.__printDisplayNumber)
+
+  if (leftKey.unnumbered !== rightKey.unnumbered) {
+    return leftKey.unnumbered ? 1 : -1
+  }
+
+  if (leftKey.numeric !== rightKey.numeric) {
+    return leftKey.numeric - rightKey.numeric
+  }
+
+  const leftTime = printPhotoTimeSortValue(left)
+  const rightTime = printPhotoTimeSortValue(right)
+  if (leftTime !== rightTime) {
+    return leftTime - rightTime
+  }
+
+  const filenameCompare = assetFilename(left).localeCompare(assetFilename(right), 'zh-CN', { numeric: true })
+  if (filenameCompare !== 0) {
+    return filenameCompare
+  }
+
+  return String(left?.id || projectNumberingAssetKey(left) || '').localeCompare(
+    String(right?.id || projectNumberingAssetKey(right) || ''),
+    'zh-CN',
+    { numeric: true },
+  )
+}
+
+function buildPrintPhotoNumberLookup(sourceAssets = []) {
+  const lookup = new globalThis.Map()
+
+  for (const item of buildMapAssetMarkerItems(sourceAssets)) {
+    const assetKey = projectNumberingAssetKey(item.asset)
+    if (!assetKey) {
+      continue
+    }
+
+    const fallbackNumber = markerLabelOptions.value.mode === 'project_sequence'
+      ? item.projectSequenceIndex
+      : item.mapLabelIndex
+    const rawNumber = rawAssetPrintNumber(item.asset, fallbackNumber)
+    lookup.set(assetKey, rawNumber ? formatAssetPrintNumber(item.asset, paddedMarkerNumber(rawNumber)) : '-')
+  }
+
+  sourceAssets.forEach((asset) => {
+    const assetKey = projectNumberingAssetKey(asset)
+    if (!assetKey || lookup.has(assetKey)) {
+      return
+    }
+
+    const rawNumber = rawAssetPrintNumber(asset, '')
+    lookup.set(assetKey, rawNumber ? formatAssetPrintNumber(asset, paddedMarkerNumber(rawNumber)) : '-')
+  })
+
+  return lookup
+}
+
 function buildPrintPhotoPages(sourceAssets, layout) {
   const perPage = printPhotoPerPage(layout)
-  const sortedAssets = [...sourceAssets].sort((left, right) => Number(left?.id || 0) - Number(right?.id || 0))
+  const printNumberLookup = buildPrintPhotoNumberLookup(sourceAssets)
+  const sortedAssets = [...sourceAssets]
+    .map((asset) => {
+      const assetKey = projectNumberingAssetKey(asset)
+      return {
+        ...asset,
+        __printDisplayNumber: assetKey ? (printNumberLookup.get(assetKey) || '-') : '-',
+      }
+    })
+    .sort(comparePrintPhotoAssets)
   const pages = []
 
   for (let index = 0; index < sortedAssets.length; index += perPage) {
@@ -7036,12 +7172,7 @@ function photoPrintCardHtml(asset, index, includeInfo) {
 
   const infoHtml = includeInfo
     ? `<div class="photo-meta">
-        <div><strong>编号：</strong>${escapeHtml(assetPrintNo(asset, index))}</div>
-        <div><strong>文件名：</strong>${escapeHtml(assetFilename(asset))}</div>
-        <div><strong>拍摄时间：</strong>${escapeHtml(formatPrintDate(asset.shot_at))}</div>
-        <div><strong>GPS：</strong>${escapeHtml(gpsText(asset))}　<strong>来源：</strong>${escapeHtml(assetPrintSourceText(asset))}</div>
-        <div><strong>坐标：</strong>${escapeHtml(assetPrintCoordinateText(asset))}</div>
-        <div><strong>GPS 状态：</strong>${escapeHtml(assetPrintGpsStatusText(asset))}　<strong>处理：</strong>${escapeHtml(assetPrintStatusText(asset))}</div>
+        <div class="photo-meta-line"><strong>编号：</strong>${escapeHtml(assetPrintNo(asset, index))}<span></span><strong>时间：</strong>${escapeHtml(formatPrintDate(asset.shot_at))}</div>
       </div>`
     : ''
 
@@ -7079,7 +7210,6 @@ function printPhotoPreviewByBrowser() {
 
     return `<section class="sheet">
       <header>
-        <h1>${escapeHtml(printPhotoPreview.value.title)}</h1>
         <div class="subtitle">
           <span>项目名称：${escapeHtml(currentProjectName.value)}</span>
           <span>照片总数：${escapeHtml(printPhotoPreview.value.totalCount)} 张</span>
@@ -7104,9 +7234,8 @@ function printPhotoPreviewByBrowser() {
   body { background: #f1f5f9; color: #0f172a; font-family: "Microsoft YaHei", Arial, sans-serif; }
   .sheet { width: ${paper.contentWidth}mm; height: ${paper.contentHeight}mm; margin: 0 auto 14px; padding: 0; background: #fff; page-break-after: always; break-after: page; display: flex; flex-direction: column; gap: 5px; overflow: hidden; }
   .sheet:last-child { page-break-after: auto; break-after: auto; }
-  h1 { margin: 0; text-align: center; font-size: 15px; line-height: 1.25; color: #0f172a; letter-spacing: .5px; }
-  .subtitle { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px 12px; text-align: center; color: #475569; font-size: 8px; line-height: 1.35; }
-  header { flex: 0 0 auto; padding-top: 1mm; padding-bottom: 1mm; border-bottom: 1px solid #e2e8f0; }
+  .subtitle { display: flex; flex-wrap: nowrap; justify-content: center; gap: 0 9px; text-align: center; color: #475569; font-size: 7.5px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header { flex: 0 0 auto; padding: 0 1mm 0.8mm; border-bottom: 1px solid #e2e8f0; }
   .photo-grid { flex: 1 1 auto; display: grid; gap: 2.5mm; min-height: 0; overflow: hidden; }
   .photo-grid.density-compact { gap: 1.8mm; }
   .photo-grid.density-tiny { gap: 1mm; }
@@ -7116,10 +7245,12 @@ function printPhotoPreviewByBrowser() {
   .photo-image { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; background: #020617; }
   .photo-image img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .photo-empty { color: #94a3b8; font-size: 12px; }
-  .photo-meta { flex: 0 0 auto; padding: 4px 6px; border-top: 1px solid #e2e8f0; background: #f8fafc; color: #334155; font-size: 8.5px; line-height: 1.28; word-break: break-all; }
-  .photo-grid.density-compact .photo-meta { padding: 3px 4px; font-size: 7px; line-height: 1.2; }
-  .photo-grid.density-tiny .photo-meta { padding: 2px 3px; font-size: 5.8px; line-height: 1.12; }
+  .photo-meta { flex: 0 0 auto; padding: 2px 4px; border-top: 1px solid #e2e8f0; background: #f8fafc; color: #334155; font-size: 7.5px; line-height: 1.2; word-break: keep-all; }
+  .photo-grid.density-compact .photo-meta { padding: 2px 3px; font-size: 6.2px; line-height: 1.15; }
+  .photo-grid.density-tiny .photo-meta { padding: 1px 2px; font-size: 5px; line-height: 1.1; }
   .photo-meta div { margin: 0; }
+  .photo-meta-line { display: flex; align-items: center; gap: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .photo-meta-line span { flex: 0 0 8px; }
   .page-no { flex: 0 0 auto; text-align: center; color: #64748b; font-size: 8px; line-height: 1.2; }
   @media screen { body { padding: 12px; } .sheet { box-shadow: 0 10px 30px rgba(15,23,42,.16); } }
   @media print { body { background: #fff; } .sheet { margin: 0; box-shadow: none; } }
@@ -13079,7 +13210,6 @@ onBeforeUnmount(() => {
             :key="`print-photo-page-${pageIndex}`"
             :class="printPhotoPreviewPaperClass"
           >
-            <h3 class="print-preview-title">{{ printPhotoPreview.title }}</h3>
             <div class="print-preview-subtitle print-photo-header-meta">
               <span>项目名称：{{ currentProjectName }}</span>
               <span>照片总数：{{ printPhotoPreview.totalCount }} 张</span>
@@ -13094,12 +13224,11 @@ onBeforeUnmount(() => {
                   <div v-else class="print-photo-empty">暂无图片</div>
                 </div>
                 <div v-if="printPhotoPreview.includeInfo" class="print-photo-meta">
-                  <p><strong>编号：</strong>{{ assetPrintNo(asset, pageIndex * printPhotoPerPage(printPhotoPreview.layout) + itemIndex) }}</p>
-                  <p><strong>文件名：</strong>{{ assetFilename(asset) }}</p>
-                  <p><strong>拍摄时间：</strong>{{ formatPrintDate(asset.shot_at) }}</p>
-                  <p><strong>GPS：</strong>{{ gpsText(asset) }}　<strong>来源：</strong>{{ assetPrintSourceText(asset) }}</p>
-                  <p><strong>坐标：</strong>{{ assetPrintCoordinateText(asset) }}</p>
-                  <p><strong>GPS 状态：</strong>{{ assetPrintGpsStatusText(asset) }}　<strong>处理：</strong>{{ assetPrintStatusText(asset) }}</p>
+                  <p class="print-photo-meta-line">
+                    <strong>编号：</strong>{{ assetPrintNo(asset, pageIndex * printPhotoPerPage(printPhotoPreview.layout) + itemIndex) }}
+                    <span></span>
+                    <strong>时间：</strong>{{ formatPrintDate(asset.shot_at) }}
+                  </p>
                 </div>
               </article>
             </div>
@@ -13111,8 +13240,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="preview-info">
-          <p><strong>说明：</strong>本版保留照片清单标题、生成时间、照片编号、文件名、拍摄时间、GPS 来源、坐标和处理状态；正式 PDF、照片水印和资料包后续版本再增强。</p>
-          <p><strong>当前参数：</strong>{{ printPhotoPreview.optionsText }}</p>
+          <p><strong>当前参数：</strong>{{ printPhotoPreview.optionsText }} / {{ printPhotoPreview.totalCount }} 张</p>
         </div>
 
         <div class="preview-footer">
