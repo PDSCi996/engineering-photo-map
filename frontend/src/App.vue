@@ -734,6 +734,8 @@ const printPhotoOptions = ref({
   layout: '1x1',
   includeInfo: true,
   includePageNo: true,
+  includeBorder: true,
+  includeHeader: true,
 })
 
 const printMapPreviewLoading = ref(false)
@@ -764,9 +766,18 @@ const printPhotoPreview = ref({
   layout: '1x1',
   includeInfo: true,
   includePageNo: true,
+  includeBorder: true,
+  includeHeader: true,
   totalCount: 0,
   pages: [],
 })
+const printPhotoProjectId = ref(null)
+const printPhotoAssets = ref([])
+const printPhotoAssetsLoading = ref(false)
+const printPhotoLoadMessage = ref('')
+const printPhotoSelectionByProject = ref({})
+const printPhotoViewMode = ref('all')
+let printPhotoLoadRequestId = 0
 
 const printMapPreviewPaperClass = computed(() => {
   return [
@@ -779,9 +790,9 @@ const printMapPreviewPaperClass = computed(() => {
 const printPhotoPreviewPaperClass = computed(() => {
   return [
     'print-photo-preview-sheet',
-    `paper-${printPhotoPreview.value.paperSize.toLowerCase()}`,
-    `paper-${printPhotoPreview.value.orientation || 'portrait'}`,
-    `layout-${printPhotoPreview.value.layout}`,
+    `paper-${printPhotoOptions.value.paperSize.toLowerCase()}`,
+    `paper-${printPhotoOptions.value.orientation || 'portrait'}`,
+    `layout-${printPhotoOptions.value.layout}`,
   ]
 })
 
@@ -6916,6 +6927,35 @@ function formatAssetPrintNumber(asset, value) {
   return text || '-'
 }
 
+function formatAssetPrintDisplayNumber(asset, value) {
+  const text = String(value || '').trim()
+  return text ? formatAssetPrintNumber(asset, text) : '-'
+}
+
+function assetPrintNumberText(asset, fallback = '') {
+  if (!asset) {
+    return ''
+  }
+
+  const numberingStatus = projectNumberingNumberStatusForAsset(asset)
+  const explicitNumber = String(numberingStatus.number || '').trim()
+  if (explicitNumber) {
+    return explicitNumber
+  }
+
+  if (numberingStatus.suppressOriginal) {
+    return ''
+  }
+
+  const rawNumber = String(asset?.point_no || asset?.display_index || asset?.map_label || fallback || '').trim()
+  return rawNumber ? paddedMarkerNumber(rawNumber) : ''
+}
+
+function assetPrintDisplayNumber(asset, fallback = '') {
+  const numberText = assetPrintNumberText(asset, fallback)
+  return numberText ? formatAssetPrintDisplayNumber(asset, numberText) : '-'
+}
+
 function rawAssetPrintNumber(asset, fallback = '') {
   if (!asset) {
     return ''
@@ -6934,18 +6974,49 @@ function rawAssetPrintNumber(asset, fallback = '') {
   return String(asset?.point_no || asset?.display_index || asset?.map_label || fallback || '').trim()
 }
 
+function assetPrintLabelText(asset, { pointNumber = '', projectSequenceNumber = '' } = {}) {
+  if (!asset || !markerLabelIsEnabled()) {
+    return '-'
+  }
+
+  const projectName = markerProjectName(asset)
+  const normalizedPointNumber = String(pointNumber || '').trim()
+  const normalizedProjectSequenceNumber = String(projectSequenceNumber || '').trim()
+
+  switch (markerLabelOptions.value.mode) {
+    case 'none':
+      return '-'
+    case 'point':
+      return normalizedPointNumber || '-'
+    case 'filename':
+      return assetFilename(asset) || '-'
+    case 'time':
+      return markerDateLabel(asset) || '-'
+    case 'project_sequence':
+      return normalizedProjectSequenceNumber ? `${projectName}${normalizedProjectSequenceNumber}` : '-'
+    case 'remark':
+      return markerRemarkLabel(asset) || '-'
+    case 'project_point':
+    default:
+      return normalizedPointNumber ? `${projectName}${normalizedPointNumber}` : '-'
+  }
+}
+
 function assetPrintNo(asset, index = 0) {
   if (!asset) {
     return '-'
   }
 
-  const printNumber = String(asset?.__printDisplayNumber || '').trim()
-  if (printNumber) {
-    return printNumber
+  const printLabel = String(asset?.__printDisplayLabel || '').trim()
+  if (printLabel) {
+    return printLabel
   }
 
-  const rawNumber = rawAssetPrintNumber(asset, index + 1)
-  return rawNumber ? formatAssetPrintNumber(asset, paddedMarkerNumber(rawNumber)) : '-'
+  const fallbackNumber = assetPrintNumberText(asset, index + 1)
+  return assetPrintLabelText(asset, {
+    pointNumber: fallbackNumber,
+    projectSequenceNumber: fallbackNumber,
+  })
 }
 
 function assetPrintSourceText(asset) {
@@ -7044,8 +7115,8 @@ function printPhotoTimeSortValue(asset) {
 }
 
 function comparePrintPhotoAssets(left, right) {
-  const leftKey = printPhotoNumberSortKey(left?.__printDisplayNumber)
-  const rightKey = printPhotoNumberSortKey(right?.__printDisplayNumber)
+  const leftKey = printPhotoNumberSortKey(left?.__printSortNumber || left?.__printDisplayNumber)
+  const rightKey = printPhotoNumberSortKey(right?.__printSortNumber || right?.__printDisplayNumber)
 
   if (leftKey.unnumbered !== rightKey.unnumbered) {
     return leftKey.unnumbered ? 1 : -1
@@ -7073,8 +7144,9 @@ function comparePrintPhotoAssets(left, right) {
   )
 }
 
-function buildPrintPhotoNumberLookup(sourceAssets = []) {
-  const lookup = new globalThis.Map()
+function buildPrintPhotoLabelLookups(sourceAssets = []) {
+  const sortLookup = new globalThis.Map()
+  const labelLookup = new globalThis.Map()
 
   for (const item of buildMapAssetMarkerItems(sourceAssets)) {
     const assetKey = projectNumberingAssetKey(item.asset)
@@ -7082,35 +7154,46 @@ function buildPrintPhotoNumberLookup(sourceAssets = []) {
       continue
     }
 
-    const fallbackNumber = markerLabelOptions.value.mode === 'project_sequence'
-      ? item.projectSequenceIndex
-      : item.mapLabelIndex
-    const rawNumber = rawAssetPrintNumber(item.asset, fallbackNumber)
-    lookup.set(assetKey, rawNumber ? formatAssetPrintNumber(item.asset, paddedMarkerNumber(rawNumber)) : '-')
+    const pointNumber = assetPrintNumberText(item.asset, item.mapLabelIndex)
+    const projectSequenceNumber = assetPrintNumberText(item.asset, item.projectSequenceIndex)
+    sortLookup.set(assetKey, pointNumber || '-')
+    labelLookup.set(assetKey, assetPrintLabelText(item.asset, {
+      pointNumber,
+      projectSequenceNumber,
+    }))
   }
 
   sourceAssets.forEach((asset) => {
     const assetKey = projectNumberingAssetKey(asset)
-    if (!assetKey || lookup.has(assetKey)) {
+    if (!assetKey || sortLookup.has(assetKey)) {
       return
     }
 
-    const rawNumber = rawAssetPrintNumber(asset, '')
-    lookup.set(assetKey, rawNumber ? formatAssetPrintNumber(asset, paddedMarkerNumber(rawNumber)) : '-')
+    const pointNumber = assetPrintNumberText(asset, '')
+    sortLookup.set(assetKey, pointNumber || '-')
+    labelLookup.set(assetKey, assetPrintLabelText(asset, {
+      pointNumber,
+      projectSequenceNumber: pointNumber,
+    }))
   })
 
-  return lookup
+  return {
+    sortLookup,
+    labelLookup,
+  }
 }
 
 function buildPrintPhotoPages(sourceAssets, layout) {
   const perPage = printPhotoPerPage(layout)
-  const printNumberLookup = buildPrintPhotoNumberLookup(sourceAssets)
+  const { sortLookup, labelLookup } = buildPrintPhotoLabelLookups(sourceAssets)
   const sortedAssets = [...sourceAssets]
     .map((asset) => {
       const assetKey = projectNumberingAssetKey(asset)
       return {
         ...asset,
-        __printDisplayNumber: assetKey ? (printNumberLookup.get(assetKey) || '-') : '-',
+        __printDisplayNumber: assetKey ? (sortLookup.get(assetKey) || '-') : '-',
+        __printSortNumber: assetKey ? (sortLookup.get(assetKey) || '-') : '-',
+        __printDisplayLabel: assetKey ? (labelLookup.get(assetKey) || '-') : '-',
       }
     })
     .sort(comparePrintPhotoAssets)
@@ -7123,7 +7206,238 @@ function buildPrintPhotoPages(sourceAssets, layout) {
   return pages
 }
 
-function openPrintPhotoListPreview() {
+function printPhotoAssetKey(asset) {
+  return String(projectNumberingAssetKey(asset) || asset?.id || assetFilename(asset) || '')
+}
+
+function printPhotoProjectKey(projectId = printPhotoProjectId.value) {
+  const numericId = Number(projectId)
+  return numericId ? String(numericId) : ''
+}
+
+const printPhotoProject = computed(() => {
+  const numericId = Number(printPhotoProjectId.value)
+  return projects.value.find((project) => Number(project.id) === numericId) || null
+})
+
+const printPhotoProjectName = computed(() => {
+  return printPhotoProject.value?.name || '请选择项目'
+})
+
+function printPhotoProjectSelectionSet(projectId = printPhotoProjectId.value) {
+  const projectKey = printPhotoProjectKey(projectId)
+  return new Set(projectKey ? (printPhotoSelectionByProject.value[projectKey] || []) : [])
+}
+
+function setPrintPhotoProjectSelection(projectId, assetKeys) {
+  const projectKey = printPhotoProjectKey(projectId)
+  if (!projectKey) {
+    return
+  }
+
+  printPhotoSelectionByProject.value = {
+    ...printPhotoSelectionByProject.value,
+    [projectKey]: [...new Set(assetKeys.filter(Boolean).map((key) => String(key)))],
+  }
+}
+
+function ensurePrintPhotoProjectSelection(projectId, sourceAssets = printPhotoAssets.value) {
+  const projectKey = printPhotoProjectKey(projectId)
+  if (!projectKey || Object.prototype.hasOwnProperty.call(printPhotoSelectionByProject.value, projectKey)) {
+    return
+  }
+
+  setPrintPhotoProjectSelection(projectId, sourceAssets.map((asset) => printPhotoAssetKey(asset)))
+}
+
+const printPhotoSelectedAssetKeys = computed(() => {
+  return printPhotoProjectSelectionSet(printPhotoProjectId.value)
+})
+
+function isPrintPhotoAssetSelected(asset) {
+  const assetKey = printPhotoAssetKey(asset)
+  return Boolean(assetKey && printPhotoSelectedAssetKeys.value.has(assetKey))
+}
+
+const printPhotoSelectedAssets = computed(() => {
+  return printPhotoAssets.value.filter((asset) => isPrintPhotoAssetSelected(asset))
+})
+
+const printPhotoVisibleAssets = computed(() => {
+  if (printPhotoViewMode.value === 'selected') {
+    return printPhotoSelectedAssets.value
+  }
+
+  if (printPhotoViewMode.value === 'unselected') {
+    return printPhotoAssets.value.filter((asset) => !isPrintPhotoAssetSelected(asset))
+  }
+
+  if (printPhotoSelectedAssets.value.length < 1 && printPhotoAssets.value.length > 0) {
+    return []
+  }
+
+  return printPhotoAssets.value
+})
+
+const printPhotoPreviewPages = computed(() => {
+  return buildPrintPhotoPages(printPhotoVisibleAssets.value, printPhotoOptions.value.layout)
+})
+
+const printPhotoSelectedCount = computed(() => printPhotoSelectedAssets.value.length)
+const printPhotoVisibleCount = computed(() => printPhotoVisibleAssets.value.length)
+
+const printPhotoPreviewEmptyText = computed(() => {
+  if (printPhotoAssetsLoading.value) {
+    return ''
+  }
+
+  if (printPhotoLoadMessage.value) {
+    return printPhotoLoadMessage.value
+  }
+
+  if (!printPhotoProjectId.value) {
+    return projects.value.length > 0 ? '请选择项目' : '暂无项目'
+  }
+
+  if (printPhotoAssets.value.length < 1) {
+    return '当前项目暂无照片'
+  }
+
+  if (printPhotoSelectedCount.value < 1 && printPhotoViewMode.value !== 'unselected') {
+    return '未选择照片'
+  }
+
+  if (printPhotoVisibleCount.value < 1) {
+    if (printPhotoViewMode.value === 'selected') {
+      return '未选择照片'
+    }
+    if (printPhotoViewMode.value === 'unselected') {
+      return '暂无未选照片'
+    }
+  }
+
+  return ''
+})
+
+function setPrintPhotoViewMode(mode) {
+  printPhotoViewMode.value = ['all', 'selected', 'unselected'].includes(mode) ? mode : 'all'
+}
+
+function selectAllPrintPhotos() {
+  setPrintPhotoProjectSelection(printPhotoProjectId.value, printPhotoAssets.value.map((asset) => printPhotoAssetKey(asset)))
+}
+
+function clearAllPrintPhotos() {
+  setPrintPhotoProjectSelection(printPhotoProjectId.value, [])
+}
+
+function invertPrintPhotos() {
+  const selectedKeys = printPhotoProjectSelectionSet(printPhotoProjectId.value)
+  const inverted = printPhotoAssets.value
+    .map((asset) => printPhotoAssetKey(asset))
+    .filter((key) => key && !selectedKeys.has(key))
+  setPrintPhotoProjectSelection(printPhotoProjectId.value, inverted)
+}
+
+function togglePrintPhotoAssetSelection(asset) {
+  const assetKey = printPhotoAssetKey(asset)
+  if (!assetKey) {
+    return
+  }
+
+  const selectedKeys = printPhotoProjectSelectionSet(printPhotoProjectId.value)
+  if (selectedKeys.has(assetKey)) {
+    selectedKeys.delete(assetKey)
+  } else {
+    selectedKeys.add(assetKey)
+  }
+  setPrintPhotoProjectSelection(printPhotoProjectId.value, [...selectedKeys])
+}
+
+async function loadPrintPhotoProject(projectId) {
+  const numericProjectId = Number(projectId)
+  const requestId = ++printPhotoLoadRequestId
+  printPhotoProjectId.value = numericProjectId || null
+  printPhotoAssets.value = []
+  printPhotoLoadMessage.value = ''
+  printPhotoViewMode.value = 'all'
+
+  if (!numericProjectId) {
+    return
+  }
+
+  printPhotoAssetsLoading.value = true
+
+  try {
+    const loadedAssets = await fetchAssetsForProject(numericProjectId)
+    if (requestId !== printPhotoLoadRequestId) {
+      return
+    }
+    printPhotoAssets.value = loadedAssets
+    ensurePrintPhotoProjectSelection(numericProjectId, loadedAssets)
+  } catch (error) {
+    if (requestId !== printPhotoLoadRequestId) {
+      return
+    }
+    printPhotoLoadMessage.value = error?.message || '照片加载失败'
+  } finally {
+    if (requestId === printPhotoLoadRequestId) {
+      printPhotoAssetsLoading.value = false
+    }
+  }
+}
+
+function handlePrintPhotoProjectChange(projectId) {
+  void loadPrintPhotoProject(projectId)
+}
+
+async function openPrintPhotoListPreview() {
+  printPhotoSelectionByProject.value = {}
+  printPhotoViewMode.value = 'all'
+  printPhotoLoadMessage.value = ''
+  const createdAt = new Date().toLocaleString('zh-CN', { hour12: false })
+  const initialProjectId = currentProjectId.value || null
+
+  printPhotoPreview.value = {
+    open: true,
+    title: '工程照片清单',
+    createdAt,
+    optionsText: printPhotoOptionText.value,
+    paperSize: printPhotoOptions.value.paperSize,
+    orientation: printPhotoOptions.value.orientation,
+    layout: printPhotoOptions.value.layout,
+    includeInfo: printPhotoOptions.value.includeInfo,
+    includePageNo: printPhotoOptions.value.includePageNo,
+    includeBorder: printPhotoOptions.value.includeBorder,
+    includeHeader: printPhotoOptions.value.includeHeader,
+    totalCount: 0,
+    pages: [],
+  }
+
+  if (!initialProjectId) {
+    printPhotoProjectId.value = null
+    printPhotoAssets.value = []
+    return
+  }
+
+  await loadPrintPhotoProject(initialProjectId)
+}
+
+function closePrintPhotoPreview() {
+  printPhotoLoadRequestId += 1
+  printPhotoPreview.value = {
+    ...printPhotoPreview.value,
+    open: false,
+  }
+  printPhotoProjectId.value = null
+  printPhotoAssets.value = []
+  printPhotoAssetsLoading.value = false
+  printPhotoSelectionByProject.value = {}
+  printPhotoLoadMessage.value = ''
+  printPhotoViewMode.value = 'all'
+}
+
+function openPrintPhotoListPreviewLegacy() {
   if (!currentProjectId.value) {
     showPlaceholderMessage('请先选择项目，再生成照片清单预览。')
     return
@@ -7157,32 +7471,134 @@ function openPrintPhotoListPreview() {
 照片数量：${assets.value.length} 张。`)
 }
 
-function closePrintPhotoPreview() {
+function closePrintPhotoPreviewLegacy() {
   printPhotoPreview.value = {
     ...printPhotoPreview.value,
     open: false,
   }
 }
 
-function photoPrintCardHtml(asset, index, includeInfo) {
+function photoPrintCardHtml(asset, index, includeInfo, includeBorder = true) {
   const imageUrl = assetPreviewUrl(asset) || assetThumbUrl(asset) || assetOriginalUrl(asset)
   const imageHtml = imageUrl
     ? `<img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(assetFilename(asset))}">`
     : '<div class="photo-empty">暂无图片</div>'
+  const borderClass = includeBorder ? '' : ' borderless'
 
   const infoHtml = includeInfo
     ? `<div class="photo-meta">
-        <div class="photo-meta-line"><strong>编号：</strong>${escapeHtml(assetPrintNo(asset, index))}<span></span><strong>时间：</strong>${escapeHtml(formatPrintDate(asset.shot_at))}</div>
+        <div class="photo-meta-line"><strong>标识：</strong>${escapeHtml(assetPrintNo(asset, index))}<span></span><strong>时间：</strong>${escapeHtml(formatPrintDate(asset.shot_at))}</div>
       </div>`
     : ''
 
-  return `<article class="photo-card-print">
+  return `<article class="photo-card-print${borderClass}">
     <div class="photo-image">${imageHtml}</div>
     ${infoHtml}
   </article>`
 }
 
 function printPhotoPreviewByBrowser() {
+  if (!printPhotoPreview.value.open) {
+    showPlaceholderMessage('尚未打开照片清单预览，不能打印。')
+    return
+  }
+
+  if (!printPhotoProjectId.value) {
+    showPlaceholderMessage('请先选择项目。')
+    return
+  }
+
+  const selectedAssets = printPhotoSelectedAssets.value
+  if (selectedAssets.length < 1) {
+    showPlaceholderMessage('请选择至少一张照片。')
+    return
+  }
+
+  const paperSize = printPhotoOptions.value.paperSize || 'A4'
+  const orientation = printPhotoOptions.value.orientation || 'portrait'
+  const layout = printPhotoOptions.value.layout || '1x1'
+  const { columns, rows } = parsePrintPhotoLayout(layout)
+  const paper = printPaperDimensions(paperSize, orientation)
+  const includeInfo = printPhotoOptions.value.includeInfo
+  const includePageNo = printPhotoOptions.value.includePageNo
+  const includeBorder = printPhotoOptions.value.includeBorder
+  const includeHeader = printPhotoOptions.value.includeHeader
+  const pages = buildPrintPhotoPages(selectedAssets, layout)
+  const createdAt = printPhotoPreview.value.createdAt || new Date().toLocaleString('zh-CN', { hour12: false })
+  const optionsText = printPhotoOptionText.value
+
+  const printWindow = window.open('', '_blank', 'width=1200,height=850')
+  if (!printWindow) {
+    showPlaceholderMessage('浏览器拦截了打印窗口。请允许弹出窗口后重试。')
+    return
+  }
+
+  const pagesHtml = pages.map((pageAssets, pageIndex) => {
+    const startIndex = pages.slice(0, pageIndex).reduce((sum, page) => sum + page.length, 0)
+    const cards = pageAssets.map((asset, itemIndex) => photoPrintCardHtml(asset, startIndex + itemIndex, includeInfo, includeBorder)).join('')
+    const pageNo = includePageNo ? `<div class="page-no">第 ${pageIndex + 1} 页 / 共 ${pages.length} 页</div>` : ''
+    const headerHtml = `<header${includeHeader ? '' : ' class="header-hidden"'}>
+        <div class="subtitle">
+          <span>项目名称：${escapeHtml(printPhotoProjectName.value)}</span>
+          <span>照片总数：${escapeHtml(selectedAssets.length)} 张</span>
+          <span>生成时间：${escapeHtml(createdAt)}</span>
+          <span>版式：${escapeHtml(optionsText)}</span>
+        </div>
+      </header>`
+
+    return `<section class="sheet">
+      ${headerHtml}
+      <div class="photo-grid layout-${escapeHtml(layout)} ${escapeHtml(printPhotoDensityClass(layout))}" style="grid-template-columns: repeat(${columns}, minmax(0, 1fr)); grid-template-rows: repeat(${rows}, minmax(0, 1fr));">${cards}</div>
+      ${pageNo}
+    </section>`
+  }).join('')
+
+  printWindow.document.write(`<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>${escapeHtml(printPhotoProjectName.value)} 工程照片清单</title>
+<style>
+  @page { size: ${paperSize} ${orientation}; margin: ${paper.margin}mm; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body { background: #f1f5f9; color: #0f172a; font-family: "Microsoft YaHei", Arial, sans-serif; }
+  .sheet { width: ${paper.contentWidth}mm; height: ${paper.contentHeight}mm; margin: 0 auto 14px; padding: 0; background: #fff; page-break-after: always; break-after: page; display: flex; flex-direction: column; gap: 5px; overflow: hidden; }
+  .sheet:last-child { page-break-after: auto; break-after: auto; }
+  .subtitle { display: flex; flex-wrap: nowrap; justify-content: center; align-items: center; gap: 0 9px; text-align: center; color: #475569; font-size: 7.5px; line-height: 1.22; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header { flex: 0 0 auto; padding: 0.6mm 1mm 0.6mm; }
+  header.header-hidden .subtitle { visibility: hidden; }
+  .photo-grid { flex: 1 1 auto; display: grid; column-gap: 2.5mm; row-gap: 3.2mm; padding-bottom: 2.3mm; min-height: 0; overflow: visible; }
+  .photo-grid.density-compact { column-gap: 1.8mm; row-gap: 2.5mm; padding-bottom: 1.8mm; }
+  .photo-grid.density-tiny { column-gap: 1mm; row-gap: 1.8mm; padding-bottom: 1.2mm; }
+  .photo-card-print { position: relative; min-height: 0; border: 1px solid #cbd5e1; border-radius: 0; overflow: visible; display: flex; flex-direction: column; background: #fff; break-inside: avoid; page-break-inside: avoid; }
+  .photo-card-print.borderless { border: 0; }
+  .photo-grid.density-compact .photo-card-print,
+  .photo-grid.density-tiny .photo-card-print { border-radius: 0; }
+  .photo-image { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; background: #fff; }
+  .photo-image img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .photo-empty { color: #94a3b8; font-size: 12px; }
+  .photo-meta { position: absolute; z-index: 2; left: 0; right: 0; top: calc(100% + .35mm); bottom: auto; padding: 0 4px; border-top: 0; background: rgba(255,255,255,.9); color: #334155; font-size: 7.5px; line-height: 1.2; pointer-events: none; word-break: keep-all; }
+  .photo-card-print.borderless .photo-meta { border-top: 0; }
+  .photo-grid.density-compact .photo-meta { padding: 0 3px; font-size: 6.2px; line-height: 1.15; }
+  .photo-grid.density-tiny .photo-meta { padding: 0 2px; font-size: 5px; line-height: 1.1; }
+  .photo-meta div { margin: 0; }
+  .photo-meta-line { display: flex; align-items: center; justify-content: center; gap: 5px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .photo-meta-line span { flex: 0 0 10px; }
+  .page-no { flex: 0 0 auto; text-align: center; color: #64748b; font-size: 8px; line-height: 1.2; }
+  @media screen { body { padding: 12px; } .sheet { box-shadow: 0 10px 30px rgba(15,23,42,.16); } }
+  @media print { body { background: #fff; } .sheet { margin: 0; box-shadow: none; } }
+</style>
+</head>
+<body>
+  ${pagesHtml}
+  <script>window.addEventListener('load', function () { window.focus(); setTimeout(function(){ window.print(); }, 350); });<\/script>
+</body>
+</html>`)
+  printWindow.document.close()
+}
+
+function printPhotoPreviewByBrowserLegacy() {
   if (!printPhotoPreview.value.open || printPhotoPreview.value.totalCount < 1) {
     showPlaceholderMessage('尚未生成照片清单预览，不能打印。')
     return
@@ -7234,23 +7650,24 @@ function printPhotoPreviewByBrowser() {
   body { background: #f1f5f9; color: #0f172a; font-family: "Microsoft YaHei", Arial, sans-serif; }
   .sheet { width: ${paper.contentWidth}mm; height: ${paper.contentHeight}mm; margin: 0 auto 14px; padding: 0; background: #fff; page-break-after: always; break-after: page; display: flex; flex-direction: column; gap: 5px; overflow: hidden; }
   .sheet:last-child { page-break-after: auto; break-after: auto; }
-  .subtitle { display: flex; flex-wrap: nowrap; justify-content: center; gap: 0 9px; text-align: center; color: #475569; font-size: 7.5px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  header { flex: 0 0 auto; padding: 0 1mm 0.8mm; border-bottom: 1px solid #e2e8f0; }
-  .photo-grid { flex: 1 1 auto; display: grid; gap: 2.5mm; min-height: 0; overflow: hidden; }
-  .photo-grid.density-compact { gap: 1.8mm; }
-  .photo-grid.density-tiny { gap: 1mm; }
-  .photo-card-print { min-height: 0; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; display: flex; flex-direction: column; background: #fff; break-inside: avoid; page-break-inside: avoid; }
+  .subtitle { display: flex; flex-wrap: nowrap; justify-content: center; align-items: center; gap: 0 9px; text-align: center; color: #475569; font-size: 7.5px; line-height: 1.22; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  header { flex: 0 0 auto; padding: 0.6mm 1mm 0.6mm; }
+  header.header-hidden .subtitle { visibility: hidden; }
+  .photo-grid { flex: 1 1 auto; display: grid; column-gap: 2.5mm; row-gap: 3.2mm; padding-bottom: 2.3mm; min-height: 0; overflow: visible; }
+  .photo-grid.density-compact { column-gap: 1.8mm; row-gap: 2.5mm; padding-bottom: 1.8mm; }
+  .photo-grid.density-tiny { column-gap: 1mm; row-gap: 1.8mm; padding-bottom: 1.2mm; }
+  .photo-card-print { position: relative; min-height: 0; border: 1px solid #cbd5e1; border-radius: 0; overflow: visible; display: flex; flex-direction: column; background: #fff; break-inside: avoid; page-break-inside: avoid; }
   .photo-grid.density-compact .photo-card-print,
-  .photo-grid.density-tiny .photo-card-print { border-radius: 4px; }
-  .photo-image { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; background: #020617; }
+  .photo-grid.density-tiny .photo-card-print { border-radius: 0; }
+  .photo-image { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; background: #fff; }
   .photo-image img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .photo-empty { color: #94a3b8; font-size: 12px; }
-  .photo-meta { flex: 0 0 auto; padding: 2px 4px; border-top: 1px solid #e2e8f0; background: #f8fafc; color: #334155; font-size: 7.5px; line-height: 1.2; word-break: keep-all; }
-  .photo-grid.density-compact .photo-meta { padding: 2px 3px; font-size: 6.2px; line-height: 1.15; }
-  .photo-grid.density-tiny .photo-meta { padding: 1px 2px; font-size: 5px; line-height: 1.1; }
+  .photo-meta { position: absolute; z-index: 2; left: 0; right: 0; top: calc(100% + .35mm); bottom: auto; padding: 0 4px; border-top: 0; background: rgba(255,255,255,.9); color: #334155; font-size: 7.5px; line-height: 1.2; pointer-events: none; word-break: keep-all; }
+  .photo-grid.density-compact .photo-meta { padding: 0 3px; font-size: 6.2px; line-height: 1.15; }
+  .photo-grid.density-tiny .photo-meta { padding: 0 2px; font-size: 5px; line-height: 1.1; }
   .photo-meta div { margin: 0; }
-  .photo-meta-line { display: flex; align-items: center; gap: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .photo-meta-line span { flex: 0 0 8px; }
+  .photo-meta-line { display: flex; align-items: center; justify-content: center; gap: 5px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .photo-meta-line span { flex: 0 0 10px; }
   .page-no { flex: 0 0 auto; text-align: center; color: #64748b; font-size: 8px; line-height: 1.2; }
   @media screen { body { padding: 12px; } .sheet { box-shadow: 0 10px 30px rgba(15,23,42,.16); } }
   @media print { body { background: #fff; } .sheet { margin: 0; box-shadow: none; } }
@@ -12425,7 +12842,7 @@ onBeforeUnmount(() => {
               <div class="print-panel-card">
                 <div class="export-quick-actions">
                   <button class="primary-btn" :disabled="!currentProjectId || mapPointStats.valid < 1 || printMapPreviewLoading" @click="openPrintMapPreview">{{ printMapPreviewLoading ? '生成中...' : '打印底图' }}</button>
-                  <button class="light-btn" :disabled="!currentProjectId || assetStats.total < 1" @click="openPrintPhotoListPreview">打印照片</button>
+                  <button class="light-btn" @click="openPrintPhotoListPreview">打印照片</button>
                 </div>
 
                 <div class="print-options-box">
@@ -13198,6 +13615,179 @@ onBeforeUnmount(() => {
         <div class="preview-header">
           <div>
             <h2>照片清单预览</h2>
+            <p>{{ printPhotoProjectName }} · 已选 {{ printPhotoSelectedCount }} / {{ printPhotoAssets.length }} 张 · {{ printPhotoPreview.createdAt }}</p>
+          </div>
+
+          <div class="print-photo-compact-toolbar">
+            <label class="print-photo-tool-field print-photo-project-picker">
+              <span>项目</span>
+              <select :value="printPhotoProjectId || ''" @change="handlePrintPhotoProjectChange($event.target.value)">
+                <option value="">请选择项目</option>
+                <option v-for="project in photoProjectOptions" :key="project.id" :value="project.id">
+                  {{ project.name }}
+                </option>
+              </select>
+            </label>
+            <label class="print-photo-tool-field print-photo-paper-field">
+              <span>纸张</span>
+              <select v-model="printPhotoOptions.paperSize">
+                <option value="A4">A4</option>
+                <option value="A3">A3</option>
+              </select>
+            </label>
+            <label class="print-photo-tool-field print-photo-orientation-field">
+              <span>方向</span>
+              <select v-model="printPhotoOptions.orientation">
+                <option value="landscape">横向</option>
+                <option value="portrait">纵向</option>
+              </select>
+            </label>
+            <label class="print-photo-tool-field print-photo-layout-field">
+              <span>版式</span>
+              <select v-model="printPhotoOptions.layout">
+                <option v-for="option in printPhotoLayoutOptions" :key="option.value" :value="option.value">
+                  {{ option.name }}
+                </option>
+              </select>
+            </label>
+            <button class="small-btn light-btn" :disabled="!printPhotoProjectId || printPhotoAssets.length < 1" @click="selectAllPrintPhotos">全选</button>
+            <button class="small-btn light-btn" :disabled="!printPhotoProjectId || printPhotoAssets.length < 1" @click="clearAllPrintPhotos">全不选</button>
+            <button class="small-btn light-btn" :disabled="!printPhotoProjectId || printPhotoAssets.length < 1" @click="invertPrintPhotos">反选</button>
+            <button class="small-btn light-btn" :class="{ active: printPhotoViewMode === 'all' }" @click="setPrintPhotoViewMode('all')">显示全部</button>
+            <button class="small-btn light-btn" :class="{ active: printPhotoViewMode === 'selected' }" @click="setPrintPhotoViewMode('selected')">只看已选</button>
+            <button class="small-btn light-btn" :class="{ active: printPhotoViewMode === 'unselected' }" @click="setPrintPhotoViewMode('unselected')">只看未选</button>
+            <label class="print-photo-tool-check"><input v-model="printPhotoOptions.includeInfo" type="checkbox" /> 信息</label>
+            <label class="print-photo-tool-check"><input v-model="printPhotoOptions.includePageNo" type="checkbox" /> 页码</label>
+            <label class="print-photo-tool-check"><input v-model="printPhotoOptions.includeBorder" type="checkbox" /> 边框</label>
+            <label class="print-photo-tool-check"><input v-model="printPhotoOptions.includeHeader" type="checkbox" /> 页眉</label>
+            <button class="small-btn light-btn print-photo-print-btn" @click="printPhotoPreviewByBrowser">打印</button>
+          </div>
+
+          <button class="close-btn" @click="closePrintPhotoPreview">×</button>
+        </div>
+
+        <div class="print-photo-toolbar">
+          <label class="print-photo-project-picker">
+            <span>项目</span>
+            <select :value="printPhotoProjectId || ''" @change="handlePrintPhotoProjectChange($event.target.value)">
+              <option value="">请选择项目</option>
+              <option v-for="project in photoProjectOptions" :key="project.id" :value="project.id">
+                {{ project.name }}
+              </option>
+            </select>
+          </label>
+
+          <div class="print-photo-selection-actions">
+            <button class="small-btn light-btn" :disabled="!printPhotoProjectId || printPhotoAssets.length < 1" @click="selectAllPrintPhotos">全选</button>
+            <button class="small-btn light-btn" :disabled="!printPhotoProjectId || printPhotoAssets.length < 1" @click="clearAllPrintPhotos">全不选</button>
+            <button class="small-btn light-btn" :disabled="!printPhotoProjectId || printPhotoAssets.length < 1" @click="invertPrintPhotos">反选</button>
+          </div>
+
+          <div class="print-photo-view-actions">
+            <button class="small-btn light-btn" :class="{ active: printPhotoViewMode === 'all' }" @click="setPrintPhotoViewMode('all')">显示全部</button>
+            <button class="small-btn light-btn" :class="{ active: printPhotoViewMode === 'selected' }" @click="setPrintPhotoViewMode('selected')">只看已选</button>
+            <button class="small-btn light-btn" :class="{ active: printPhotoViewMode === 'unselected' }" @click="setPrintPhotoViewMode('unselected')">只看未选</button>
+          </div>
+        </div>
+
+        <div class="print-photo-preview-body">
+          <div v-if="printPhotoAssetsLoading" class="print-photo-preview-empty">照片加载中...</div>
+          <div v-else-if="printPhotoPreviewEmptyText" class="print-photo-preview-empty">{{ printPhotoPreviewEmptyText }}</div>
+          <template v-else>
+            <div
+              v-for="(page, pageIndex) in printPhotoPreviewPages"
+              :key="`print-photo-page-${pageIndex}`"
+              :class="printPhotoPreviewPaperClass"
+            >
+              <div
+                class="print-preview-subtitle print-photo-header-meta"
+                :class="{ 'print-photo-header-meta-hidden': !printPhotoOptions.includeHeader }"
+              >
+                <span>项目名称：{{ printPhotoProjectName }}</span>
+                <span>照片总数：{{ printPhotoVisibleCount }} 张</span>
+                <span>生成时间：{{ printPhotoPreview.createdAt }}</span>
+                <span>版式：{{ printPhotoOptions.paperSize }} · {{ printPhotoOptions.orientation === 'landscape' ? '横向' : '纵向' }} · {{ printPhotoOptions.layout }}</span>
+              </div>
+
+              <div :class="printPhotoGridClass(printPhotoOptions.layout)" :style="printPhotoGridStyle(printPhotoOptions.layout)">
+                <article
+                  v-for="(asset, itemIndex) in page"
+                  :key="printPhotoAssetKey(asset)"
+                  :class="[
+                    'print-photo-card',
+                    {
+                      'print-photo-card-unselected': !isPrintPhotoAssetSelected(asset),
+                      'print-photo-card-borderless': !printPhotoOptions.includeBorder,
+                    },
+                  ]"
+                >
+                  <label class="print-photo-select-box" title="选择是否打印这张照片" @click.stop>
+                    <input
+                      type="checkbox"
+                      :checked="isPrintPhotoAssetSelected(asset)"
+                      @click.stop
+                      @change.stop="togglePrintPhotoAssetSelection(asset)"
+                    />
+                  </label>
+                  <div class="print-photo-image">
+                    <img v-if="assetPreviewUrl(asset)" :src="assetPreviewUrl(asset)" :alt="assetFilename(asset)" />
+                    <div v-else class="print-photo-empty">暂无图片</div>
+                  </div>
+                  <div v-if="printPhotoOptions.includeInfo" class="print-photo-meta">
+                    <p class="print-photo-meta-line">
+                      <strong>标识：</strong>{{ assetPrintNo(asset, pageIndex * printPhotoPerPage(printPhotoOptions.layout) + itemIndex) }}
+                      <span></span>
+                      <strong>时间：</strong>{{ formatPrintDate(asset.shot_at) }}
+                    </p>
+                  </div>
+                </article>
+              </div>
+
+              <div v-if="printPhotoOptions.includePageNo" class="print-photo-page-no">
+                第 {{ pageIndex + 1 }} 页 / 共 {{ printPhotoPreviewPages.length }} 页
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <div class="print-photo-preview-footer">
+          <div class="print-photo-footer-controls">
+            <label>
+              <span>纸张</span>
+              <select v-model="printPhotoOptions.paperSize">
+                <option value="A4">A4</option>
+                <option value="A3">A3</option>
+              </select>
+            </label>
+            <label>
+              <span>方向</span>
+              <select v-model="printPhotoOptions.orientation">
+                <option value="landscape">横向</option>
+                <option value="portrait">纵向</option>
+              </select>
+            </label>
+            <label>
+              <span>版式</span>
+              <select v-model="printPhotoOptions.layout">
+                <option v-for="option in printPhotoLayoutOptions" :key="option.value" :value="option.value">
+                  {{ option.name }}
+                </option>
+              </select>
+            </label>
+            <label class="print-photo-footer-check"><input v-model="printPhotoOptions.includeInfo" type="checkbox" /> 信息</label>
+            <label class="print-photo-footer-check"><input v-model="printPhotoOptions.includePageNo" type="checkbox" /> 页码</label>
+          </div>
+
+          <button class="light-btn" @click="printPhotoPreviewByBrowser">调用浏览器打印</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="false && printPhotoPreview.open" class="preview-mask" @click.self="closePrintPhotoPreview">
+      <div class="print-photo-preview-modal">
+        <div class="preview-header">
+          <div>
+            <h2>照片清单预览</h2>
             <p>{{ printPhotoPreview.title }} · {{ printPhotoPreview.createdAt }}</p>
           </div>
 
@@ -13225,7 +13815,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="printPhotoPreview.includeInfo" class="print-photo-meta">
                   <p class="print-photo-meta-line">
-                    <strong>编号：</strong>{{ assetPrintNo(asset, pageIndex * printPhotoPerPage(printPhotoPreview.layout) + itemIndex) }}
+                    <strong>标识：</strong>{{ assetPrintNo(asset, pageIndex * printPhotoPerPage(printPhotoPreview.layout) + itemIndex) }}
                     <span></span>
                     <strong>时间：</strong>{{ formatPrintDate(asset.shot_at) }}
                   </p>
