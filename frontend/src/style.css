@@ -2140,22 +2140,6 @@ select:focus {
 }
 
 
-.export-summary-box {
-  margin: 12px 0;
-  padding: 10px;
-  border: 1px solid #bfdbfe;
-  border-radius: 10px;
-  background: #eff6ff;
-  color: #1e3a8a;
-  font-size: 12px;
-  line-height: 1.55;
-}
-
-.export-summary-box p {
-  margin: 4px 0;
-  word-break: break-all;
-}
-
 .task-card {
   margin: 12px 0;
   padding: 10px;
@@ -3582,8 +3566,7 @@ select:focus {
   background: rgba(248, 250, 252, 0.92);
 }
 
-.export-panel-section h3,
-.print-panel-title h3 {
+.export-panel-section h3 {
   margin: 0;
   color: #0f172a;
   font-size: 15px;
@@ -3595,29 +3578,16 @@ select:focus {
   background: linear-gradient(180deg, rgba(239, 246, 255, 0.96), rgba(255, 255, 255, 0.96));
 }
 
-.print-panel-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 8px;
-}
-
-.print-panel-title span {
-  flex: 0 0 auto;
-  padding: 4px 8px;
-  border-radius: 999px;
-  background: #dbeafe;
-  color: #1d4ed8;
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.print-summary-grid {
+.export-quick-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  margin: 12px 0;
+  margin-bottom: 10px;
+}
+
+.export-quick-actions button {
+  width: 100%;
+  min-height: 36px;
 }
 
 /* V0.3.20 打印地图预览窗口 */
@@ -3709,14 +3679,6 @@ select:focus {
   color: #1e40af;
   font-size: 12px;
   line-height: 1.55;
-}
-
-/* V0.3.26 地图打印预览窗口细节优化 */
-.print-option-hint {
-  margin: 7px 0 0;
-  color: #64748b;
-  font-size: 11px;
-  line-height: 1.45;
 }
 
 .print-maplibre-offscreen {
@@ -4080,95 +4042,6 @@ select:focus {
     box-shadow: none;
   }
 }
-
-/* V0.3.23 打印资料包入口整理 */
-.print-package-modal {
-  width: min(960px, 94vw);
-  max-height: 92vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border-radius: 20px;
-  background: #ffffff;
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.38);
-}
-
-.print-package-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  padding: 18px;
-  background: #f8fafc;
-}
-
-.print-package-card {
-  padding: 14px;
-  border: 1px solid #dbeafe;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
-}
-
-.print-package-card h3 {
-  margin: 0 0 10px;
-  color: #0f172a;
-  font-size: 16px;
-}
-
-.print-package-card p {
-  margin: 8px 0;
-  color: #334155;
-  line-height: 1.65;
-}
-
-.print-package-stats {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.print-package-stats div {
-  padding: 10px;
-  border-radius: 12px;
-  border: 1px solid #e2e8f0;
-  background: #f1f5f9;
-}
-
-.print-package-stats span {
-  display: block;
-  color: #64748b;
-  font-size: 12px;
-}
-
-.print-package-stats strong {
-  display: block;
-  margin-top: 4px;
-  color: #0f172a;
-  font-size: 26px;
-  line-height: 1;
-}
-
-.print-package-list {
-  margin: 0;
-  padding-left: 18px;
-  color: #334155;
-  line-height: 1.7;
-}
-
-.print-package-list li + li {
-  margin-top: 6px;
-}
-
-@media (max-width: 860px) {
-  .print-package-body {
-    grid-template-columns: 1fr;
-  }
-}
-
-
 
 /* V0.3.24：打印照片清单细节优化版
    目标：让照片清单更接近正式工程资料；标题、生成时间、照片编号、拍摄时间、GPS来源、坐标和处理状态更清楚。

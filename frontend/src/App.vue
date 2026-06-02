@@ -730,8 +730,8 @@ const printPhotoLayoutOptions = [
 
 const printPhotoOptions = ref({
   paperSize: 'A4',
-  orientation: 'portrait',
-  layout: '2x2',
+  orientation: 'landscape',
+  layout: '1x1',
   includeInfo: true,
   includePageNo: true,
 })
@@ -760,26 +760,12 @@ const printPhotoPreview = ref({
   createdAt: '',
   optionsText: '',
   paperSize: 'A4',
-  orientation: 'portrait',
-  layout: '2x2',
+  orientation: 'landscape',
+  layout: '1x1',
   includeInfo: true,
   includePageNo: true,
   totalCount: 0,
   pages: [],
-})
-
-const printPackagePreview = ref({
-  open: false,
-  title: '',
-  createdAt: '',
-  mapOptionsText: '',
-  photoOptionsText: '',
-  totalPhotos: 0,
-  gpsPhotos: 0,
-  noGpsPhotos: 0,
-  mapPoints: 0,
-  packageFiles: [],
-  nextSteps: [],
 })
 
 const printMapPreviewPaperClass = computed(() => {
@@ -826,6 +812,10 @@ const printMapElementText = computed(() => {
 
 const printMapOptionText = computed(() => {
   return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapQualityText.value} / ${printMapScaleText.value} / ${printMapRangeText.value} / 点位：${pointMarkerStyleText.value} / 聚合：${markerClusterStatusText.value} / 连线：${markerLabelLineStatusText.value} / 标签避让：${markerLabelAvoidanceStatusText.value} / 显示：${printMapElementText.value}`
+})
+
+const printMapCompactOptionText = computed(() => {
+  return `${printMapOptions.value.paperSize} / ${printMapOrientationText.value} / ${printMapRangeText.value} / ${printMapScaleText.value}`
 })
 
 const printPhotoOptionText = computed(() => {
@@ -7143,51 +7133,6 @@ function printPhotoPreviewByBrowser() {
   printWindow.document.close()
 }
 
-function showPrintPackageEntryMessage() {
-  if (!currentProjectId.value) {
-    showPlaceholderMessage('请先选择项目，再查看打印资料包说明。')
-    return
-  }
-
-  const createdAt = new Date().toLocaleString('zh-CN', { hour12: false })
-  printPackagePreview.value = {
-    open: true,
-    title: `${currentProjectName.value} - 打印资料包说明`,
-    createdAt,
-    mapOptionsText: printMapOptionText.value,
-    photoOptionsText: printPhotoOptionText.value,
-    totalPhotos: assetStats.value.total,
-    gpsPhotos: assetStats.value.gps,
-    noGpsPhotos: assetStats.value.noGps,
-    mapPoints: mapPointStats.value.valid,
-    packageFiles: [
-      '地图打印预览：当前已支持浏览器打印，后续版本可生成地图 PDF。',
-      '照片清单预览：当前已支持 1×1 到 9×9 版式浏览器打印。',
-      '点位数据：可复用 CSV / GeoJSON / QGIS 资料包中的点位文件。',
-      '打印说明：后续版本可打包 TXT 说明、地图 PDF、照片清单 PDF。',
-    ],
-    nextSteps: [
-      'QGIS 资料包已可导出；QML 样式可作为初始样式，必要时可在 QGIS 中手工微调。',
-      '后续版本正式实现地图 PDF、照片清单 PDF、打印资料包 ZIP。',
-      '打印资料包会优先服务竣工资料、现场汇报和项目归档。',
-    ],
-  }
-
-  showPlaceholderMessage(`打印资料包说明已打开。
-
-当前项目：${currentProjectName.value}
-照片：${assetStats.value.total} 张，地图点位：${mapPointStats.value.valid} 个。`)
-}
-
-function closePrintPackagePreview() {
-  printPackagePreview.value = {
-    ...printPackagePreview.value,
-    open: false,
-  }
-}
-
-
-
 function runMapSearch() {
   const keyword = mapSearchKeyword.value.trim()
   if (!keyword) {
@@ -12346,54 +12291,10 @@ onBeforeUnmount(() => {
 
           <template v-else-if="activeSidebarTab === 'export'">
             <div class="card">
-              <h2>导出、打印与工具</h2>
-              <p class="sidebar-help-text">
-                当前版本整理 QGIS 导出、地图打印和照片清单打印三个入口；打印资料包当前为说明面板，后续版本再升级为正式 PDF / ZIP 打包。
-              </p>
-
-              <div class="export-summary-box">
-                <p><strong>当前项目：</strong>{{ currentProjectName }}</p>
-                <p><strong>可导出点位：</strong>{{ mapPointStats.valid }} 个有效 GPS 点位</p>
-                <p><strong>导出范围：</strong>当前项目内有 latitude / longitude 的照片。</p>
-                <p><strong>文件命名：</strong>项目名称_点位导出_日期时间；QGIS 样式、说明和资料包分别为 项目名称_QGIS样式_日期时间、项目名称_QGIS使用说明_日期时间、项目名称_QGIS资料包_日期时间。</p>
-              </div>
-
-              <div class="export-panel-section">
-                <h3>QGIS 数据导出</h3>
-                <div class="sidebar-action-list">
-                  <button class="light-btn" :disabled="!currentProjectId || exportRunning || mapPointStats.valid < 1" @click="downloadCurrentProjectCsv">{{ exportRunning ? '导出中……' : '导出 CSV 点位表' }}</button>
-                  <button class="light-btn" :disabled="!currentProjectId || exportRunning || mapPointStats.valid < 1" @click="downloadCurrentProjectGeoJson">{{ exportRunning ? '导出中……' : '导出 GeoJSON / QGIS 图层' }}</button>
-                  <button class="light-btn" :disabled="!currentProjectId || exportRunning" @click="downloadCurrentProjectQgisStyle">{{ exportRunning ? '导出中……' : '导出 QGIS 样式 QML' }}</button>
-                  <button class="light-btn" :disabled="!currentProjectId || exportRunning" @click="downloadCurrentProjectQgisReadme">{{ exportRunning ? '导出中……' : '导出 QGIS 使用说明 TXT' }}</button>
-                  <button class="primary-btn" :disabled="!currentProjectId || exportRunning || mapPointStats.valid < 1" @click="downloadCurrentProjectQgisPackage">{{ exportRunning ? '打包中……' : '一键导出 QGIS 资料包 ZIP' }}</button>
-                </div>
-              </div>
-
               <div class="print-panel-card">
-                <div class="print-panel-title">
-                  <h3>打印出图入口</h3>
-                  <span>V0.3.27 文字收口</span>
-                </div>
-                <p class="sidebar-help-text">
-                  本版保留已跑通的地图打印和照片清单打印，并把打印资料包入口整理为阶段说明面板。
-                </p>
-                <div class="print-summary-grid">
-                  <div class="sidebar-stat-card">
-                    <span>照片总数</span>
-                    <strong>{{ assetStats.total }}</strong>
-                  </div>
-                  <div class="sidebar-stat-card">
-                    <span>GPS 照片</span>
-                    <strong>{{ assetStats.gps }}</strong>
-                  </div>
-                  <div class="sidebar-stat-card">
-                    <span>无 GPS</span>
-                    <strong>{{ assetStats.noGps }}</strong>
-                  </div>
-                  <div class="sidebar-stat-card">
-                    <span>地图点位</span>
-                    <strong>{{ mapPointStats.valid }}</strong>
-                  </div>
+                <div class="export-quick-actions">
+                  <button class="primary-btn" :disabled="!currentProjectId || mapPointStats.valid < 1 || printMapPreviewLoading" @click="openPrintMapPreview">{{ printMapPreviewLoading ? '生成中...' : '打印底图' }}</button>
+                  <button class="light-btn" :disabled="!currentProjectId || assetStats.total < 1" @click="openPrintPhotoListPreview">打印照片</button>
                 </div>
 
                 <div class="print-options-box">
@@ -12411,14 +12312,6 @@ onBeforeUnmount(() => {
                       <select v-model="printMapOptions.orientation">
                         <option value="landscape">横向</option>
                         <option value="portrait">纵向</option>
-                      </select>
-                    </label>
-                    <label class="print-option-row">
-                      <span>打印质量</span>
-                      <select v-model="printMapOptions.quality">
-                        <option value="small">小体积</option>
-                        <option value="standard">标准</option>
-                        <option value="high">高清</option>
                       </select>
                     </label>
                     <label class="print-option-row">
@@ -12443,8 +12336,7 @@ onBeforeUnmount(() => {
                     <label><input v-model="printMapOptions.showNorth" type="checkbox"> 显示指北针</label>
                     <label><input v-model="printMapOptions.showPointNumber" type="checkbox"> 显示点位编号</label>
                   </div>
-                  <p class="print-option-summary">当前地图参数：{{ printMapOptionText }}</p>
-                  <p class="print-option-hint">倍率越高，地图截图像素密度越高，但生成更慢。倍率不会改变地图范围和文字纸面大小。8x 为实验模式，可能较慢。</p>
+                  <p class="print-option-summary">当前设置：{{ printMapCompactOptionText }}</p>
                 </div>
 
                 <div class="print-options-box compact">
@@ -12460,8 +12352,8 @@ onBeforeUnmount(() => {
                     <label class="print-option-row">
                       <span>打印方向</span>
                       <select v-model="printPhotoOptions.orientation">
-                        <option value="portrait">纵向</option>
                         <option value="landscape">横向</option>
+                        <option value="portrait">纵向</option>
                       </select>
                     </label>
                     <label class="print-option-row">
@@ -12477,20 +12369,21 @@ onBeforeUnmount(() => {
                   </div>
                   <p class="print-option-summary">当前照片参数：{{ printPhotoOptionText }}</p>
                 </div>
-
-                <div class="sidebar-action-list">
-                  <button class="light-btn" :disabled="!currentProjectId || mapPointStats.valid < 1 || printMapPreviewLoading" @click="openPrintMapPreview">{{ printMapPreviewLoading ? '生成预览中...' : '打印地图预览' }}</button>
-                  <button class="light-btn" :disabled="!currentProjectId || assetStats.total < 1" @click="openPrintPhotoListPreview">打印照片清单预览</button>
-                  <button class="light-btn" :disabled="!currentProjectId" @click="showPrintPackageEntryMessage">打印资料包说明</button>
-                </div>
               </div>
 
               <div class="sidebar-action-list">
                 <button class="primary-btn" @click="navigateTo('/diagnostics')">打开系统检测</button>
               </div>
 
-              <div class="empty-box">
-                QGIS 使用建议：正式留档时优先使用“一键导出 QGIS 资料包 ZIP”；当前地图打印支持矢量底图高清截图输出。倍率越高，像素密度越高，但生成时间和浏览器占用越高。标准地图为栅格底图，清晰度提升有限；正式打印建议使用工程彩色图或工程浅色图。
+              <div class="export-panel-section">
+                <h3>QGIS 数据导出</h3>
+                <div class="sidebar-action-list">
+                  <button class="light-btn" :disabled="!currentProjectId || exportRunning || mapPointStats.valid < 1" @click="downloadCurrentProjectCsv">{{ exportRunning ? '导出中……' : '导出 CSV 点位表' }}</button>
+                  <button class="light-btn" :disabled="!currentProjectId || exportRunning || mapPointStats.valid < 1" @click="downloadCurrentProjectGeoJson">{{ exportRunning ? '导出中……' : '导出 GeoJSON / QGIS 图层' }}</button>
+                  <button class="light-btn" :disabled="!currentProjectId || exportRunning" @click="downloadCurrentProjectQgisStyle">{{ exportRunning ? '导出中……' : '导出 QGIS 样式 QML' }}</button>
+                  <button class="light-btn" :disabled="!currentProjectId || exportRunning" @click="downloadCurrentProjectQgisReadme">{{ exportRunning ? '导出中……' : '导出 QGIS 使用说明 TXT' }}</button>
+                  <button class="primary-btn" :disabled="!currentProjectId || exportRunning || mapPointStats.valid < 1" @click="downloadCurrentProjectQgisPackage">{{ exportRunning ? '打包中……' : '一键导出 QGIS 资料包 ZIP' }}</button>
+                </div>
               </div>
             </div>
           </template>
@@ -13225,73 +13118,6 @@ onBeforeUnmount(() => {
         <div class="preview-footer">
           <button class="light-btn" @click="printPhotoPreviewByBrowser">调用浏览器打印</button>
           <button class="dark-btn" @click="closePrintPhotoPreview">关闭</button>
-        </div>
-      </div>
-    </div>
-
-    <div v-if="printPackagePreview.open" class="preview-mask" @click.self="closePrintPackagePreview">
-      <div class="print-package-modal">
-        <div class="preview-header">
-          <div>
-            <h2>打印资料包说明</h2>
-            <p>{{ printPackagePreview.title }} · {{ printPackagePreview.createdAt }}</p>
-          </div>
-
-          <button class="close-btn" @click="closePrintPackagePreview">×</button>
-        </div>
-
-        <div class="print-package-body">
-          <section class="print-package-card">
-            <h3>当前项目统计</h3>
-            <div class="print-package-stats">
-              <div>
-                <span>照片总数</span>
-                <strong>{{ printPackagePreview.totalPhotos }}</strong>
-              </div>
-              <div>
-                <span>GPS 照片</span>
-                <strong>{{ printPackagePreview.gpsPhotos }}</strong>
-              </div>
-              <div>
-                <span>无 GPS</span>
-                <strong>{{ printPackagePreview.noGpsPhotos }}</strong>
-              </div>
-              <div>
-                <span>地图点位</span>
-                <strong>{{ printPackagePreview.mapPoints }}</strong>
-              </div>
-            </div>
-          </section>
-
-          <section class="print-package-card">
-            <h3>当前可用打印内容</h3>
-            <ul class="print-package-list">
-              <li v-for="item in printPackagePreview.packageFiles" :key="item">{{ item }}</li>
-            </ul>
-          </section>
-
-          <section class="print-package-card">
-            <h3>当前打印参数</h3>
-            <p><strong>地图：</strong>{{ printPackagePreview.mapOptionsText }}</p>
-            <p><strong>照片清单：</strong>{{ printPackagePreview.photoOptionsText }}</p>
-          </section>
-
-          <section class="print-package-card">
-            <h3>后续正式资料包目标</h3>
-            <ul class="print-package-list">
-              <li v-for="item in printPackagePreview.nextSteps" :key="item">{{ item }}</li>
-            </ul>
-          </section>
-        </div>
-
-        <div class="preview-info">
-          <p><strong>说明：</strong>本版先把打印资料包说明和内容清单整理清楚，不生成后端 PDF 或 ZIP，避免影响已经跑通的地图打印、照片清单打印和 QGIS 导出。</p>
-        </div>
-
-        <div class="preview-footer">
-          <button class="light-btn" :disabled="mapPointStats.valid < 1" @click="openPrintMapPreview">打开地图打印预览</button>
-          <button class="light-btn" :disabled="assetStats.total < 1" @click="openPrintPhotoListPreview">打开照片清单预览</button>
-          <button class="dark-btn" @click="closePrintPackagePreview">关闭</button>
         </div>
       </div>
     </div>
