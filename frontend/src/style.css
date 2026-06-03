@@ -4164,32 +4164,74 @@ select:focus {
 .print-photo-select-box {
   position: absolute;
   z-index: 3;
-  top: 8px;
-  right: 8px;
-  width: 26px;
-  height: 26px;
+  top: 5px;
+  right: 5px;
+  width: 16px;
+  height: 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(15, 23, 42, 0.18);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.9);
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.18);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   cursor: pointer;
 }
 
 .print-photo-select-box input {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #2563eb;
   cursor: pointer;
 }
 
+.print-photo-rotate-tools {
+  position: absolute;
+  z-index: 4;
+  top: 5px;
+  left: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.print-photo-rotate-tools button {
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid rgba(15, 23, 42, 0.2);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.78);
+  color: #334155;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.print-photo-rotate-tools button:hover:not(:disabled) {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.print-photo-rotate-tools button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 .print-photo-image {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
   background: #ffffff;
 }
 
@@ -4199,6 +4241,8 @@ select:focus {
   display: block;
   object-fit: contain;
   border-radius: 0;
+  transform: rotate(var(--print-photo-rotation, 0deg)) scale(var(--print-photo-rotation-scale, 1));
+  transform-origin: center center;
 }
 
 .print-photo-empty {
@@ -4437,6 +4481,11 @@ select:focus {
     max-height: none;
     border-radius: 0;
     box-shadow: none;
+  }
+
+  .print-photo-rotate-tools,
+  .print-photo-select-box {
+    display: none !important;
   }
 }
 

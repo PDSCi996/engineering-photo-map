@@ -809,6 +809,41 @@ function loadAssetPrintSelectionSettings() {
 }
 
 const printPhotoSelectionByProject = ref(loadAssetPrintSelectionSettings())
+const ASSET_PRINT_ROTATION_STORAGE_KEY = 'photoMapAssetPrintRotationSettings'
+function normalizeAssetPrintRotationAngle(value) {
+  const numericValue = Number(value)
+  if (!Number.isFinite(numericValue)) {
+    return 0
+  }
+  const snapped = Math.round(numericValue / 90) * 90
+  return ((snapped % 360) + 360) % 360
+}
+
+function normalizeAssetPrintRotationSettings(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {}
+  }
+
+  const normalized = {}
+  Object.entries(value).forEach(([assetKey, angle]) => {
+    const normalizedAngle = normalizeAssetPrintRotationAngle(angle)
+    if (assetKey && normalizedAngle !== 0) {
+      normalized[String(assetKey)] = normalizedAngle
+    }
+  })
+  return normalized
+}
+
+function loadAssetPrintRotationSettings() {
+  try {
+    return normalizeAssetPrintRotationSettings(JSON.parse(window.localStorage.getItem(ASSET_PRINT_ROTATION_STORAGE_KEY) || '{}'))
+  } catch {
+    return {}
+  }
+}
+
+const printPhotoRotationByAsset = ref(loadAssetPrintRotationSettings())
+const printPhotoImageMetricsByAsset = ref({})
 const printPhotoViewMode = ref('all')
 let printPhotoLoadRequestId = 0
 
@@ -5304,6 +5339,7 @@ function handleWindowResize() {
       : getDefaultRemarkDialogPosition(size)
   }
   refreshMapSizeSoon()
+  refreshPrintPhotoImageMetrics()
 }
 
 function resetSidebarWidthState() {
@@ -7264,6 +7300,202 @@ function printPhotoAssetKey(asset) {
   return String(projectNumberingAssetKey(asset) || asset?.id || assetFilename(asset) || '')
 }
 
+function saveAssetPrintRotationSettings(settings = printPhotoRotationByAsset.value) {
+  try {
+    window.localStorage.setItem(ASSET_PRINT_ROTATION_STORAGE_KEY, JSON.stringify(normalizeAssetPrintRotationSettings(settings)))
+  } catch {
+    // Rotation is a local print-only preference; storage failure should not block printing.
+  }
+}
+
+function getAssetPrintRotation(asset) {
+  const assetKey = printPhotoAssetKey(asset)
+  if (!assetKey) {
+    return 0
+  }
+  return normalizeAssetPrintRotationAngle(printPhotoRotationByAsset.value?.[assetKey])
+}
+
+function setAssetPrintRotation(asset, angle) {
+  const assetKey = printPhotoAssetKey(asset)
+  if (!assetKey) {
+    return
+  }
+
+  const normalizedAngle = normalizeAssetPrintRotationAngle(angle)
+  const nextSettings = {
+    ...(printPhotoRotationByAsset.value || {}),
+  }
+  if (normalizedAngle === 0) {
+    delete nextSettings[assetKey]
+  } else {
+    nextSettings[assetKey] = normalizedAngle
+  }
+  printPhotoRotationByAsset.value = nextSettings
+  saveAssetPrintRotationSettings(nextSettings)
+}
+
+function rotateAssetPrintClockwise(asset) {
+  setAssetPrintRotation(asset, getAssetPrintRotation(asset) + 90)
+  refreshPrintPhotoImageMetrics()
+}
+
+function calculatePrintPhotoImageFit(naturalWidth, naturalHeight, frameWidth, frameHeight, angle) {
+  const imageWidth = Number(naturalWidth)
+  const imageHeight = Number(naturalHeight)
+  const containerWidth = Number(frameWidth)
+  const containerHeight = Number(frameHeight)
+  if (
+    !Number.isFinite(imageWidth)
+    || !Number.isFinite(imageHeight)
+    || !Number.isFinite(containerWidth)
+    || !Number.isFinite(containerHeight)
+    || imageWidth <= 0
+    || imageHeight <= 0
+    || containerWidth <= 0
+    || containerHeight <= 0
+  ) {
+    return null
+  }
+
+  const normalizedAngle = normalizeAssetPrintRotationAngle(angle)
+  const rotatedWidth = normalizedAngle === 90 || normalizedAngle === 270 ? imageHeight : imageWidth
+  const rotatedHeight = normalizedAngle === 90 || normalizedAngle === 270 ? imageWidth : imageHeight
+  const scale = Math.min(containerWidth / rotatedWidth, containerHeight / rotatedHeight)
+  if (!Number.isFinite(scale) || scale <= 0) {
+    return null
+  }
+
+  return {
+    width: Math.max(1, imageWidth * scale),
+    height: Math.max(1, imageHeight * scale),
+  }
+}
+
+function setPrintPhotoImageMetrics(assetKey, imageElement) {
+  if (!assetKey || !imageElement) {
+    return
+  }
+
+  const frame = imageElement.closest?.('.print-photo-image')
+  const nextMetrics = {
+    naturalWidth: imageElement.naturalWidth || 0,
+    naturalHeight: imageElement.naturalHeight || 0,
+    frameWidth: frame?.clientWidth || 0,
+    frameHeight: frame?.clientHeight || 0,
+  }
+
+  if (!nextMetrics.naturalWidth || !nextMetrics.naturalHeight || !nextMetrics.frameWidth || !nextMetrics.frameHeight) {
+    return
+  }
+
+  const previousMetrics = printPhotoImageMetricsByAsset.value?.[assetKey]
+  if (
+    previousMetrics
+    && previousMetrics.naturalWidth === nextMetrics.naturalWidth
+    && previousMetrics.naturalHeight === nextMetrics.naturalHeight
+    && previousMetrics.frameWidth === nextMetrics.frameWidth
+    && previousMetrics.frameHeight === nextMetrics.frameHeight
+  ) {
+    return
+  }
+
+  printPhotoImageMetricsByAsset.value = {
+    ...(printPhotoImageMetricsByAsset.value || {}),
+    [assetKey]: nextMetrics,
+  }
+}
+
+function updatePrintPhotoImageMetrics(asset, event) {
+  const assetKey = printPhotoAssetKey(asset)
+  const imageElement = event?.target
+  if (!assetKey || !imageElement) {
+    return
+  }
+  setPrintPhotoImageMetrics(assetKey, imageElement)
+}
+
+function refreshPrintPhotoImageMetrics() {
+  if (!printPhotoPreview.value.open) {
+    return
+  }
+
+  nextTick(() => {
+    window.requestAnimationFrame(() => {
+      document
+        .querySelectorAll('.print-photo-preview-modal .print-photo-image img[data-print-photo-asset-key]')
+        .forEach((imageElement) => {
+          setPrintPhotoImageMetrics(imageElement.dataset.printPhotoAssetKey, imageElement)
+        })
+    })
+  })
+}
+
+function printPhotoRotationStyle(asset, layout = printPhotoOptions.value.layout, paperSize = printPhotoOptions.value.paperSize, orientation = printPhotoOptions.value.orientation) {
+  const angle = getAssetPrintRotation(asset)
+  const assetKey = printPhotoAssetKey(asset)
+  const metrics = assetKey ? printPhotoImageMetricsByAsset.value?.[assetKey] : null
+  const fit = metrics
+    ? calculatePrintPhotoImageFit(metrics.naturalWidth, metrics.naturalHeight, metrics.frameWidth, metrics.frameHeight, angle)
+    : null
+  const style = {
+    '--print-photo-rotation': `${angle}deg`,
+    '--print-photo-rotation-scale': '1',
+  }
+  if (fit) {
+    style.width = `${fit.width}px`
+    style.height = `${fit.height}px`
+    style.maxWidth = 'none'
+    style.maxHeight = 'none'
+  }
+  return style
+}
+
+function printPhotoRotationStyleText(asset, layout = printPhotoOptions.value.layout, paperSize = printPhotoOptions.value.paperSize, orientation = printPhotoOptions.value.orientation) {
+  const style = printPhotoRotationStyle(asset, layout, paperSize, orientation)
+  const widthStyle = style.width ? `width:${style.width};height:${style.height};max-width:none;max-height:none;` : ''
+  return `--print-photo-rotation:${style['--print-photo-rotation']};--print-photo-rotation-scale:${style['--print-photo-rotation-scale']};${widthStyle}`
+}
+
+function printPhotoRotationPrintScript() {
+  return `<script>
+    (function () {
+      function normalizeAngle(value) {
+        var numeric = Number(value);
+        if (!Number.isFinite(numeric)) return 0;
+        return ((Math.round(numeric / 90) * 90) % 360 + 360) % 360;
+      }
+      function fitImage(image) {
+        var frame = image.closest('.photo-image');
+        if (!frame || !image.naturalWidth || !image.naturalHeight || !frame.clientWidth || !frame.clientHeight) return;
+        var angle = normalizeAngle(image.dataset.printPhotoRotation || image.style.getPropertyValue('--print-photo-rotation') || 0);
+        var naturalWidth = image.naturalWidth;
+        var naturalHeight = image.naturalHeight;
+        var rotatedWidth = angle === 90 || angle === 270 ? naturalHeight : naturalWidth;
+        var rotatedHeight = angle === 90 || angle === 270 ? naturalWidth : naturalHeight;
+        var scale = Math.min(frame.clientWidth / rotatedWidth, frame.clientHeight / rotatedHeight);
+        if (!Number.isFinite(scale) || scale <= 0) return;
+        image.style.width = Math.max(1, naturalWidth * scale) + 'px';
+        image.style.height = Math.max(1, naturalHeight * scale) + 'px';
+        image.style.maxWidth = 'none';
+        image.style.maxHeight = 'none';
+        image.style.setProperty('--print-photo-rotation-scale', '1');
+      }
+      function fitAllImages() {
+        Array.prototype.forEach.call(document.querySelectorAll('.photo-image img'), fitImage);
+      }
+      window.addEventListener('resize', fitAllImages);
+      window.addEventListener('load', function () {
+        fitAllImages();
+        requestAnimationFrame(fitAllImages);
+        setTimeout(fitAllImages, 100);
+        setTimeout(fitAllImages, 300);
+      });
+      window.__fitPrintPhotoImages = fitAllImages;
+    })();
+  <\/script>`
+}
+
 function printPhotoProjectKey(projectId = printPhotoProjectId.value) {
   const numericId = Number(projectId)
   return numericId ? String(numericId) : ''
@@ -7629,8 +7861,10 @@ function closePrintPhotoPreviewLegacy() {
 
 function photoPrintCardHtml(asset, index, includeInfo, includeBorder = true) {
   const imageUrl = assetPreviewUrl(asset) || assetThumbUrl(asset) || assetOriginalUrl(asset)
+  const assetKey = printPhotoAssetKey(asset)
+  const rotationAngle = getAssetPrintRotation(asset)
   const imageHtml = imageUrl
-    ? `<img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(assetFilename(asset))}">`
+    ? `<img src="${escapeHtml(imageUrl)}" alt="${escapeHtml(assetFilename(asset))}" data-print-photo-asset-key="${escapeHtml(assetKey)}" data-print-photo-rotation="${escapeHtml(rotationAngle)}" style="${printPhotoRotationStyleText(asset)}">`
     : '<div class="photo-empty">暂无图片</div>'
   const borderClass = includeBorder ? '' : ' borderless'
 
@@ -7724,8 +7958,8 @@ function printPhotoPreviewByBrowser() {
   .photo-card-print.borderless { border: 0; }
   .photo-grid.density-compact .photo-card-print,
   .photo-grid.density-tiny .photo-card-print { border-radius: 0; }
-  .photo-image { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; background: #fff; }
-  .photo-image img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .photo-image { position: relative; flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #fff; }
+  .photo-image img { width: 100%; height: 100%; object-fit: contain; display: block; border-radius: 0; transform: rotate(var(--print-photo-rotation, 0deg)) scale(var(--print-photo-rotation-scale, 1)); transform-origin: center center; }
   .photo-empty { color: #94a3b8; font-size: 12px; }
   .photo-meta { position: absolute; z-index: 2; left: 0; right: 0; top: calc(100% + .35mm); bottom: auto; padding: 0 4px; border-top: 0; background: rgba(255,255,255,.9); color: #334155; font-size: 7.5px; line-height: 1.2; pointer-events: none; word-break: keep-all; }
   .photo-card-print.borderless .photo-meta { border-top: 0; }
@@ -7741,7 +7975,8 @@ function printPhotoPreviewByBrowser() {
 </head>
 <body>
   ${pagesHtml}
-  <script>window.addEventListener('load', function () { window.focus(); setTimeout(function(){ window.print(); }, 350); });<\/script>
+  ${printPhotoRotationPrintScript()}
+  <script>window.addEventListener('load', function () { window.focus(); setTimeout(function(){ if (window.__fitPrintPhotoImages) window.__fitPrintPhotoImages(); window.print(); }, 350); });<\/script>
 </body>
 </html>`)
   printWindow.document.close()
@@ -7808,8 +8043,8 @@ function printPhotoPreviewByBrowserLegacy() {
   .photo-card-print { position: relative; min-height: 0; border: 1px solid #cbd5e1; border-radius: 0; overflow: visible; display: flex; flex-direction: column; background: #fff; break-inside: avoid; page-break-inside: avoid; }
   .photo-grid.density-compact .photo-card-print,
   .photo-grid.density-tiny .photo-card-print { border-radius: 0; }
-  .photo-image { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; background: #fff; }
-  .photo-image img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .photo-image { position: relative; flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #fff; }
+  .photo-image img { width: 100%; height: 100%; object-fit: contain; display: block; border-radius: 0; transform: rotate(var(--print-photo-rotation, 0deg)) scale(var(--print-photo-rotation-scale, 1)); transform-origin: center center; }
   .photo-empty { color: #94a3b8; font-size: 12px; }
   .photo-meta { position: absolute; z-index: 2; left: 0; right: 0; top: calc(100% + .35mm); bottom: auto; padding: 0 4px; border-top: 0; background: rgba(255,255,255,.9); color: #334155; font-size: 7.5px; line-height: 1.2; pointer-events: none; word-break: keep-all; }
   .photo-grid.density-compact .photo-meta { padding: 0 3px; font-size: 6.2px; line-height: 1.15; }
@@ -7824,7 +8059,8 @@ function printPhotoPreviewByBrowserLegacy() {
 </head>
 <body>
   ${pagesHtml}
-  <script>window.addEventListener('load', function () { window.focus(); setTimeout(function(){ window.print(); }, 350); });<\/script>
+  ${printPhotoRotationPrintScript()}
+  <script>window.addEventListener('load', function () { window.focus(); setTimeout(function(){ if (window.__fitPrintPhotoImages) window.__fitPrintPhotoImages(); window.print(); }, 350); });<\/script>
 </body>
 </html>`)
   printWindow.document.close()
@@ -12168,6 +12404,19 @@ watch(() => printMapOptions.value.renderScale, (value) => {
   savePrintMapScale(value)
 })
 
+watch(
+  () => [
+    printPhotoPreview.value.open,
+    printPhotoOptions.value.paperSize,
+    printPhotoOptions.value.orientation,
+    printPhotoOptions.value.layout,
+    printPhotoVisibleAssets.value.length,
+  ],
+  () => {
+    refreshPrintPhotoImageMetrics()
+  },
+)
+
 onMounted(async () => {
   loadAssetOperationRecords()
   syncRoute()
@@ -13888,6 +14137,9 @@ onBeforeUnmount(() => {
                     },
                   ]"
                 >
+                  <div class="print-photo-rotate-tools" @click.stop>
+                    <button type="button" title="顺时针旋转90°" @click.stop="rotateAssetPrintClockwise(asset)">↻</button>
+                  </div>
                   <label class="print-photo-select-box" title="选择是否打印这张照片" @click.stop>
                     <input
                       type="checkbox"
@@ -13897,7 +14149,15 @@ onBeforeUnmount(() => {
                     />
                   </label>
                   <div class="print-photo-image">
-                    <img v-if="assetPreviewUrl(asset)" :src="assetPreviewUrl(asset)" :alt="assetFilename(asset)" />
+                    <img
+                      v-if="assetPreviewUrl(asset)"
+                      :src="assetPreviewUrl(asset)"
+                      :alt="assetFilename(asset)"
+                      :data-print-photo-asset-key="printPhotoAssetKey(asset)"
+                      :data-print-photo-rotation="getAssetPrintRotation(asset)"
+                      :style="printPhotoRotationStyle(asset)"
+                      @load="updatePrintPhotoImageMetrics(asset, $event)"
+                    />
                     <div v-else class="print-photo-empty">暂无图片</div>
                   </div>
                   <div v-if="printPhotoOptions.includeInfo" class="print-photo-meta">
