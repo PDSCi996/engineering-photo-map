@@ -617,14 +617,21 @@ const markerLabelManualStatusText = computed(() => {
 })
 
 const printMapScaleOptions = [
+  { value: 1, name: '1x 快速' },
   { value: 2, name: '2x 普通' },
   { value: 4, name: '4x 高清，推荐' },
   { value: 8, name: '8x 实验' },
 ]
 const printMapScaleValues = printMapScaleOptions.map((option) => option.value)
+const printMapRangeOptions = [
+  { value: 'current_view', name: '当前视野' },
+  { value: 'current_project', name: '当前项目全部点位' },
+  { value: 'all_projects', name: '所有项目点位' },
+]
 
 function normalizePrintMapScale(value) {
   const numeric = Number(value)
+  if (numeric === 1) return 1
   if (numeric === 2) return 2
   if (numeric === 3 || numeric === 4) return 4
   if (numeric === 6 || numeric === 8 || numeric === 10) return 8
@@ -650,6 +657,22 @@ function savePrintMapScale(value) {
 function printMapScaleName(value) {
   const normalized = normalizePrintMapScale(value)
   return printMapScaleOptions.find((option) => option.value === normalized)?.name || `${normalized}x`
+}
+
+function normalizePrintMapRange(value) {
+  const text = String(value || '').trim()
+  if (['current_project', 'project', 'currentProject', 'selected_project'].includes(text)) {
+    return 'current_project'
+  }
+  if (['all_projects', 'all', 'allProjects'].includes(text)) {
+    return 'all_projects'
+  }
+  return 'current_view'
+}
+
+function printMapRangeName(value) {
+  const normalized = normalizePrintMapRange(value)
+  return printMapRangeOptions.find((option) => option.value === normalized)?.name || '当前视野'
 }
 
 function loadStoredBasemapKey() {
@@ -708,7 +731,7 @@ const printMapOptions = ref({
   orientation: 'landscape',
   quality: 'standard',
   renderScale: loadStoredPrintMapScale(),
-  range: 'current_project',
+  range: 'current_view',
   showScale: true,
   showNorth: true,
   showPointNumber: true,
@@ -740,10 +763,13 @@ const printPhotoOptions = ref({
 
 const printMapPreviewLoading = ref(false)
 const printCleanMode = ref(false)
+const printMapProjectId = ref(null)
+const printMapPreviewZoomOffset = ref(0)
 const printMapPreview = ref({
   open: false,
   imageUrl: '',
   title: '',
+  projectName: '',
   createdAt: '',
   optionsText: '',
   pointCount: 0,
@@ -846,6 +872,8 @@ const printPhotoRotationByAsset = ref(loadAssetPrintRotationSettings())
 const printPhotoImageMetricsByAsset = ref({})
 const printPhotoViewMode = ref('all')
 let printPhotoLoadRequestId = 0
+let printMapPreviewRefreshTimer = null
+let printMapPreviewRefreshPending = false
 
 const printMapPreviewPaperClass = computed(() => {
   return [
@@ -877,7 +905,7 @@ const printMapQualityText = computed(() => {
 const printMapScaleText = computed(() => printMapScaleName(printMapOptions.value.renderScale))
 
 const printMapRangeText = computed(() => {
-  return printMapOptions.value.range === 'current_view' ? '当前地图视野' : '当前项目全部点位'
+  return printMapRangeName(printMapOptions.value.range)
 })
 
 const printMapElementText = computed(() => {
@@ -908,6 +936,26 @@ const currentProjectName = computed(() => {
 
 const currentProjectId = computed(() => {
   return currentProject.value?.id || null
+})
+
+const printMapProject = computed(() => {
+  const projectId = Number(printMapProjectId.value)
+  if (projectId) {
+    const matchedProject = projects.value.find((project) => Number(project.id) === projectId)
+    if (matchedProject) {
+      return matchedProject
+    }
+  }
+
+  return currentProject.value || projects.value[0] || null
+})
+
+const printMapProjectName = computed(() => {
+  return printMapProject.value?.name || currentProjectName.value
+})
+
+const printMapSelectedProjectId = computed(() => {
+  return printMapProject.value?.id || null
 })
 
 const selectedProjectIdList = computed(() => {
@@ -5864,6 +5912,41 @@ function printMapDebug(message, payload = undefined) {
   console.log(`[PrintMapDebug] ${message}`, payload)
 }
 
+function ensurePrintMapProjectSelection() {
+  const selectedId = Number(printMapProjectId.value)
+  if (selectedId && projects.value.some((project) => Number(project.id) === selectedId)) {
+    return selectedId
+  }
+
+  const fallbackId = Number(currentProjectId.value || projects.value[0]?.id || 0)
+  printMapProjectId.value = fallbackId || null
+  return Number(printMapProjectId.value) || null
+}
+
+async function handlePrintMapProjectChange() {
+  const projectId = ensurePrintMapProjectSelection()
+  const project = projects.value.find((item) => Number(item.id) === Number(projectId))
+  if (project) {
+    currentProject.value = project
+    if (projectId && !selectedProjectIds.value.has(Number(projectId))) {
+      selectedProjectIds.value = new Set([...selectedProjectIds.value, Number(projectId)])
+      await loadMapAssets(null, { fit: false })
+    }
+  }
+  printMapPreviewZoomOffset.value = 0
+  schedulePrintMapPreviewRefresh()
+}
+
+function adjustPrintMapPreviewZoom(delta) {
+  const nextValue = Math.max(-4, Math.min(4, Number(printMapPreviewZoomOffset.value || 0) + Number(delta || 0)))
+  if (nextValue === printMapPreviewZoomOffset.value) {
+    return
+  }
+
+  printMapPreviewZoomOffset.value = nextValue
+  schedulePrintMapPreviewRefresh()
+}
+
 function loadImageFromDataUrl(dataUrl) {
   return new Promise((resolve, reject) => {
     const image = new Image()
@@ -5889,8 +5972,8 @@ function printMapTargetAspect() {
   const paper = printMapPaperSizeMm()
   const horizontalPadding = 8
   const verticalPadding = 7.5
-  const headerHeight = 5
-  const mapGap = 2.5
+  const headerHeight = printMapOptions.value.showTitle ? 5 : 0
+  const mapGap = printMapOptions.value.showTitle ? 2.5 : 0
   const width = Math.max(1, paper.width - horizontalPadding)
   const height = Math.max(1, paper.height - verticalPadding - headerHeight - mapGap)
 
@@ -5950,9 +6033,114 @@ function expandExtentToAspect(extent, targetAspect) {
   return [centerX - halfWidth, minY, centerX + halfWidth, maxY]
 }
 
+function padPrintMapExtent(extent, paddingRatio = 0.14) {
+  if (!Array.isArray(extent) || extent.length < 4) {
+    return extent
+  }
+
+  const [minX, minY, maxX, maxY] = extent.map((value) => Number(value))
+  const width = maxX - minX
+  const height = maxY - minY
+  if (![minX, minY, maxX, maxY, width, height].every(Number.isFinite)) {
+    return extent
+  }
+
+  if (width <= 0 || height <= 0) {
+    const view = mapInstance?.getView?.()
+    const singlePointResolution = view?.getResolutionForZoom?.(SINGLE_ASSET_FOCUS_ZOOM) || view?.getResolution?.() || 1
+    const singlePointBuffer = Math.max(120, singlePointResolution * 240)
+    return [
+      minX - singlePointBuffer,
+      minY - singlePointBuffer,
+      maxX + singlePointBuffer,
+      maxY + singlePointBuffer,
+    ]
+  }
+
+  const padX = Math.max(width * paddingRatio, 80)
+  const padY = Math.max(height * paddingRatio, 80)
+  return [minX - padX, minY - padY, maxX + padX, maxY + padY]
+}
+
+function printMapCandidateAssetsForRange(range) {
+  const normalizedRange = normalizePrintMapRange(range)
+  const selectedValidAssets = mapDisplayAssets(mapAssets.value).filter((asset) => isValidMapAsset(asset))
+
+  if (normalizedRange === 'current_project') {
+    const projectId = Number(printMapSelectedProjectId.value || currentProjectId.value)
+    if (!projectId) {
+      throw new Error('请先选择项目，再打印当前项目全部点位。')
+    }
+
+    return selectedValidAssets.filter((asset) => Number(assetProjectId(asset)) === projectId)
+  }
+
+  if (normalizedRange === 'all_projects') {
+    return selectedValidAssets
+  }
+
+  return selectedValidAssets
+}
+
+function extentFromPrintMapAssets(assetList) {
+  const coordinates = (assetList || [])
+    .map((asset) => mapAssetCoordinateInfo(asset)?.coordinate)
+    .filter((coordinate) => Array.isArray(coordinate) && coordinate.length >= 2)
+
+  if (coordinates.length === 0) {
+    return null
+  }
+
+  return padPrintMapExtent(boundingExtent(coordinates))
+}
+
+function resolvePrintMapCaptureTarget(originalExtent) {
+  const normalizedRange = normalizePrintMapRange(printMapOptions.value.range)
+  const candidateAssets = printMapCandidateAssetsForRange(normalizedRange)
+
+  if (normalizedRange === 'current_view') {
+    const visibleAssets = candidateAssets.filter((asset) => {
+      const coordinate = mapAssetCoordinateInfo(asset)?.coordinate
+      return coordinate && containsCoordinate(originalExtent, coordinate)
+    })
+    return {
+      range: normalizedRange,
+      extent: originalExtent,
+      pointCount: visibleAssets.length,
+    }
+  }
+
+  if (candidateAssets.length < 1) {
+    throw new Error(normalizedRange === 'current_project'
+      ? '当前项目没有可打印的 GPS 点位。'
+      : '没有可打印的 GPS 点位。')
+  }
+
+  const extent = extentFromPrintMapAssets(candidateAssets)
+  if (!extent) {
+    throw new Error(normalizedRange === 'current_project'
+      ? '当前项目没有可打印的 GPS 点位。'
+      : '没有可打印的 GPS 点位。')
+  }
+
+  return {
+    range: normalizedRange,
+    extent,
+    pointCount: candidateAssets.length,
+  }
+}
+
 async function enterPrintMapCaptureView() {
   if (!mapInstance || !mapTarget.value) {
-    return async () => {}
+    return {
+      restore: async () => {},
+      rangeTarget: {
+        range: normalizePrintMapRange(printMapOptions.value.range),
+        extent: null,
+        pointCount: 0,
+      },
+      scaleInfo: mapScaleInfoForPreview(),
+    }
   }
 
   const view = mapInstance.getView()
@@ -5966,7 +6154,8 @@ async function enterPrintMapCaptureView() {
     rotation: view.getRotation?.() || 0,
   }
   const originalExtent = view.calculateExtent(originalSize)
-  const expandedExtent = expandExtentToAspect(originalExtent, captureSize.targetAspect)
+  const rangeTarget = resolvePrintMapCaptureTarget(originalExtent)
+  const expandedExtent = expandExtentToAspect(rangeTarget.extent || originalExtent, captureSize.targetAspect)
   const offscreenContainer = document.createElement('div')
   offscreenContainer.className = 'print-map-capture-offscreen'
   offscreenContainer.style.width = `${captureSize.width}px`
@@ -5977,7 +6166,11 @@ async function enterPrintMapCaptureView() {
     originalSize,
     captureSize,
     targetAspect: captureSize.targetAspect,
+    range: rangeTarget.range,
+    pointCount: rangeTarget.pointCount,
+    previewZoomOffset: printMapPreviewZoomOffset.value,
     originalExtent,
+    rangeExtent: rangeTarget.extent,
     expandedExtent,
   })
 
@@ -5988,31 +6181,44 @@ async function enterPrintMapCaptureView() {
     padding: [0, 0, 0, 0],
     duration: 0,
   })
+  const previewZoomOffset = Number(printMapPreviewZoomOffset.value) || 0
+  if (previewZoomOffset && view.getZoom && view.setZoom) {
+    const fittedZoom = Number(view.getZoom())
+    if (Number.isFinite(fittedZoom)) {
+      view.setZoom(Math.max(0, fittedZoom + previewZoomOffset))
+    }
+  }
   refreshMarkerLabelAvoidanceLayout()
+  syncMaplibreToOpenLayers('print-capture-fit')
   mapInstance.renderSync()
   await waitForOpenLayersRenderComplete(1600)
   await waitForMs(120)
+  const scaleInfo = mapScaleInfoForPreview()
 
-  return async () => {
-    if (Number.isFinite(originalState.rotation) && view.setRotation) {
-      view.setRotation(originalState.rotation)
-    }
-    if (Array.isArray(originalState.center)) {
-      view.setCenter(originalState.center)
-    }
-    if (Number.isFinite(originalState.resolution)) {
-      view.setResolution(originalState.resolution)
-    } else if (Number.isFinite(originalState.zoom)) {
-      view.setZoom(originalState.zoom)
-    }
+  return {
+    rangeTarget,
+    scaleInfo,
+    restore: async () => {
+      if (Number.isFinite(originalState.rotation) && view.setRotation) {
+        view.setRotation(originalState.rotation)
+      }
+      if (Array.isArray(originalState.center)) {
+        view.setCenter(originalState.center)
+      }
+      if (Number.isFinite(originalState.resolution)) {
+        view.setResolution(originalState.resolution)
+      } else if (Number.isFinite(originalState.zoom)) {
+        view.setZoom(originalState.zoom)
+      }
 
-    mapInstance?.setTarget(originalTarget)
-    mapInstance?.updateSize()
-    offscreenContainer.remove()
-    await nextTick()
-    refreshMarkerLabelAvoidanceLayout()
-    mapInstance?.renderSync?.()
-    scheduleMaplibreSync('print-capture-restore')
+      mapInstance?.setTarget(originalTarget)
+      mapInstance?.updateSize()
+      offscreenContainer.remove()
+      await nextTick()
+      refreshMarkerLabelAvoidanceLayout()
+      mapInstance?.renderSync?.()
+      scheduleMaplibreSync('print-capture-restore')
+    },
   }
 }
 
@@ -6049,7 +6255,7 @@ function createPrintScaleFailureMessage(scale) {
   if (normalized === 4) {
     return '4x 高清生成失败，可切换 2x 重试。'
   }
-  return '2x 地图生成失败，请稍后重试。'
+  return `${normalized}x 地图生成失败，请稍后重试。`
 }
 
 function cloneCurrentMaplibreStyleForPrint() {
@@ -6563,7 +6769,7 @@ async function captureCurrentMapImage() {
     throw new Error('地图尚未初始化。')
   }
 
-  const restorePrintCaptureView = await enterPrintMapCaptureView()
+  const printCaptureView = await enterPrintMapCaptureView()
 
   try {
   refreshMarkerLabelAvoidanceLayout()
@@ -6748,9 +6954,11 @@ async function captureCurrentMapImage() {
     imageUrl: exportCanvas.toDataURL('image/png'),
     actualScale: outputScale,
     basemapWarning,
+    scaleInfo: printCaptureView.scaleInfo,
+    pointCount: printCaptureView.rangeTarget?.pointCount ?? 0,
   }
   } finally {
-    await restorePrintCaptureView()
+    await printCaptureView.restore()
   }
 }
 
@@ -6809,63 +7017,97 @@ function mapScaleInfoForPreview() {
   }
 }
 
-async function openPrintMapPreview() {
-  if (!currentProjectId.value) {
-    showPlaceholderMessage('请先选择项目，再生成打印地图预览。')
-    return
+async function openPrintMapPreview(options = {}) {
+  const { silent = false } = options
+  const wasOpen = printMapPreview.value.open
+  if (!wasOpen && !silent) {
+    printMapPreviewZoomOffset.value = 0
   }
-
-  if (mapPointStats.value.valid < 1) {
-    showPlaceholderMessage('当前项目没有可打印的地图点位。请先上传带 GPS 的照片，或给无 GPS 照片补点。')
-    return
-  }
-
+  ensurePrintMapProjectSelection()
+  printMapOptions.value.range = normalizePrintMapRange(printMapOptions.value.range)
   printMapPreviewLoading.value = true
   printCleanMode.value = true
-  showPlaceholderMessage('正在生成地图打印预览，请稍候……')
+  if (!silent) {
+    showPlaceholderMessage('正在生成地图打印预览，请稍候……')
+  }
 
   try {
     await nextTick()
     await waitForMs(180)
 
-    const { imageUrl, basemapWarning, actualScale } = await captureCurrentMapImage()
+    const { imageUrl, basemapWarning, actualScale, scaleInfo, pointCount } = await captureCurrentMapImage()
     const createdAt = new Date().toLocaleString('zh-CN', { hour12: false })
-    const scaleInfo = mapScaleInfoForPreview()
+    const previewScaleInfo = scaleInfo || mapScaleInfoForPreview()
+    const previewProjectName = printMapProjectName.value
 
     printMapPreview.value = {
       open: true,
       imageUrl,
-      title: `${currentProjectName.value} 工程照片点位图`,
+      title: printMapSelectedProjectId.value ? `${previewProjectName} 工程照片点位图` : '工程照片点位图',
+      projectName: previewProjectName,
       createdAt,
       optionsText: printMapOptionText.value,
-      pointCount: mapPointStats.value.valid,
+      pointCount: Number(pointCount) || 0,
       paperSize: printMapOptions.value.paperSize,
       orientation: printMapOptions.value.orientation,
-      scaleText: scaleInfo.text,
-      scaleLabel: scaleInfo.label,
-      scaleBarWidth: scaleInfo.width,
+      scaleText: previewScaleInfo.text,
+      scaleLabel: previewScaleInfo.label,
+      scaleBarWidth: previewScaleInfo.width,
       actualScale: Number(actualScale) || normalizePrintMapScale(printMapOptions.value.renderScale),
       basemapWarning,
     }
 
-    showPlaceholderMessage(`地图打印预览已生成。
+    if (!silent) {
+      showPlaceholderMessage(`地图打印预览已生成。
 
 当前参数：${printMapOptionText.value}
-点位数量：${mapPointStats.value.valid} 个。
+点位数量：${Number(pointCount) || 0} 个。
 提示：本版继续优化标题、指北针、米制比例尺和页脚样式，适合作为现场点位图预览打印。`)
+    }
   } catch (error) {
     showPlaceholderMessage(`地图打印预览生成失败：${error?.message || String(error)}。`)
   } finally {
     printCleanMode.value = false
     printMapPreviewLoading.value = false
+    if (printMapPreviewRefreshPending && printMapPreview.value.open) {
+      printMapPreviewRefreshPending = false
+      schedulePrintMapPreviewRefresh()
+    }
   }
 }
 
 function closePrintMapPreview() {
+  if (printMapPreviewRefreshTimer) {
+    window.clearTimeout(printMapPreviewRefreshTimer)
+    printMapPreviewRefreshTimer = null
+  }
+  printMapPreviewRefreshPending = false
   printMapPreview.value = {
     ...printMapPreview.value,
     open: false,
   }
+}
+
+function schedulePrintMapPreviewRefresh() {
+  if (!printMapPreview.value.open) {
+    return
+  }
+
+  if (printMapPreviewLoading.value) {
+    printMapPreviewRefreshPending = true
+    return
+  }
+
+  if (printMapPreviewRefreshTimer) {
+    window.clearTimeout(printMapPreviewRefreshTimer)
+  }
+
+  printMapPreviewRefreshTimer = window.setTimeout(() => {
+    printMapPreviewRefreshTimer = null
+    if (printMapPreview.value.open && !printMapPreviewLoading.value) {
+      openPrintMapPreview({ silent: true })
+    }
+  }, 240)
 }
 
 function escapeHtml(value) {
@@ -6885,6 +7127,7 @@ function printMapPreviewByBrowser() {
 
   const paperSize = printMapPreview.value.paperSize || 'A4'
   const orientation = printMapPreview.value.orientation || 'landscape'
+  const showTitle = printMapOptions.value.showTitle
   const showScale = printMapOptions.value.showScale
   const showNorth = printMapOptions.value.showNorth
   const basemapWarningHtml = ''
@@ -6919,8 +7162,8 @@ function printMapPreviewByBrowser() {
   html, body { width: 100%; height: 100%; }
   body { margin: 0; background: #fff; color: #0f172a; font-family: "Microsoft YaHei", Arial, sans-serif; }
   .sheet { width: 100%; height: 100vh; padding: 3.5mm 4mm 4mm; background: #fff; display: flex; flex-direction: column; overflow: hidden; page-break-after: avoid; break-after: avoid; }
-  .subtitle { flex: 0 0 auto; min-height: 0; padding: 0 0 2.5mm; text-align: center; color: #334155; font-size: 9.5px; line-height: 1.25; border-bottom: 1px solid #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .map-wrap { position: relative; flex: 1 1 auto; min-height: 0; margin-top: 2.5mm; border: 1px solid #94a3b8; overflow: hidden; background: #e2e8f0; }
+  .subtitle { display: ${showTitle ? 'block' : 'none'}; flex: 0 0 auto; min-height: 0; padding: 0 0 2.5mm; text-align: center; color: #334155; font-size: 9.5px; line-height: 1.25; border-bottom: 1px solid #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .map-wrap { position: relative; flex: 1 1 auto; min-height: 0; margin-top: ${showTitle ? '2.5mm' : '0'}; border: 1px solid #94a3b8; overflow: hidden; background: #e2e8f0; }
   .map-wrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
   .legend, .footer { display: none !important; }
   .warning { position: absolute; left: 50%; top: 50%; max-width: min(520px, calc(100% - 40px)); transform: translate(-50%, -50%); padding: 10px 14px; border: 1px solid rgba(245,158,11,.36); border-radius: 8px; background: rgba(255,251,235,.92); color: #92400e; font-size: 12px; line-height: 1.45; text-align: center; box-shadow: 0 10px 24px rgba(15,23,42,.12); }
@@ -6934,7 +7177,7 @@ function printMapPreviewByBrowser() {
 </head>
 <body>
   <div class="sheet">
-    <div class="subtitle">项目名称：${escapeHtml(currentProjectName.value)}　点位数量：${escapeHtml(printMapPreview.value.pointCount)} 个　生成时间：${escapeHtml(printMapPreview.value.createdAt)}　纸张：${escapeHtml(paperSize)} ${escapeHtml(orientation === 'landscape' ? '横向' : '纵向')}</div>
+    <div class="subtitle">项目名称：${escapeHtml(printMapPreview.value.projectName || printMapProjectName.value)}　点位数量：${escapeHtml(printMapPreview.value.pointCount)} 个　生成时间：${escapeHtml(printMapPreview.value.createdAt)}　纸张：${escapeHtml(paperSize)} ${escapeHtml(orientation === 'landscape' ? '横向' : '纵向')}</div>
     <div class="map-wrap">
       <img src="${printMapPreview.value.imageUrl}" alt="地图打印预览">
       <div class="north"><span>↑</span><strong>N</strong></div>
@@ -12404,6 +12647,34 @@ watch(() => printMapOptions.value.renderScale, (value) => {
   savePrintMapScale(value)
 })
 
+watch(currentProjectId, (projectId) => {
+  if (!printMapPreview.value.open) {
+    printMapProjectId.value = Number(projectId || projects.value[0]?.id || 0) || null
+  }
+})
+
+watch(projects, () => {
+  ensurePrintMapProjectSelection()
+})
+
+watch(
+  () => [
+    printMapProjectId.value,
+    printMapOptions.value.paperSize,
+    printMapOptions.value.orientation,
+    printMapOptions.value.renderScale,
+    printMapOptions.value.range,
+    printMapOptions.value.showTitle,
+    printMapOptions.value.showScale,
+    printMapOptions.value.showNorth,
+    printMapOptions.value.showPointNumber,
+  ],
+  () => {
+    printMapOptions.value.range = normalizePrintMapRange(printMapOptions.value.range)
+    schedulePrintMapPreviewRefresh()
+  },
+)
+
 watch(
   () => [
     printPhotoPreview.value.open,
@@ -12450,6 +12721,11 @@ onBeforeUnmount(() => {
   stopMarkerLabelDrag({ save: false })
   stopTrackedTaskPolling()
   stopSmartPolling()
+  if (printMapPreviewRefreshTimer) {
+    window.clearTimeout(printMapPreviewRefreshTimer)
+    printMapPreviewRefreshTimer = null
+  }
+  printMapPreviewRefreshPending = false
 
   if (mapMarkerSource) {
     mapMarkerSource.clear()
@@ -13257,7 +13533,7 @@ onBeforeUnmount(() => {
             <div class="card">
               <div class="print-panel-card">
                 <div class="export-quick-actions">
-                  <button class="primary-btn" :disabled="!currentProjectId || mapPointStats.valid < 1 || printMapPreviewLoading" @click="openPrintMapPreview">{{ printMapPreviewLoading ? '生成中...' : '打印底图' }}</button>
+                  <button class="primary-btn" :disabled="printMapPreviewLoading" @click="openPrintMapPreview">{{ printMapPreviewLoading ? '生成中...' : '打印底图' }}</button>
                   <button class="light-btn" @click="openPrintPhotoListPreview">打印照片</button>
                 </div>
 
@@ -13289,8 +13565,9 @@ onBeforeUnmount(() => {
                     <label class="print-option-row">
                       <span>打印范围</span>
                       <select v-model="printMapOptions.range">
-                        <option value="current_project">当前项目全部点位</option>
-                        <option value="current_view">当前地图视野</option>
+                        <option v-for="option in printMapRangeOptions" :key="option.value" :value="option.value">
+                          {{ option.name }}
+                        </option>
                       </select>
                     </label>
                   </div>
@@ -13976,9 +14253,51 @@ onBeforeUnmount(() => {
     <div v-if="printMapPreview.open" class="preview-mask" @click.self="closePrintMapPreview">
       <div class="print-preview-modal">
         <div class="preview-header">
-          <div>
-            <h2>地图打印预览</h2>
-            <p>{{ printMapPreview.title }} · {{ printMapPreview.createdAt }}</p>
+          <div class="print-map-compact-toolbar">
+            <label class="print-map-tool-field print-map-project-field">
+              <span>项目</span>
+              <select v-model.number="printMapProjectId" @change="handlePrintMapProjectChange">
+                <option v-if="projects.length === 0" :value="null">暂无项目</option>
+                <option v-for="project in projects" :key="project.id" :value="Number(project.id)">
+                  {{ project.name }}
+                </option>
+              </select>
+            </label>
+            <label class="print-map-tool-field print-map-paper-field">
+              <span>纸张</span>
+              <select v-model="printMapOptions.paperSize">
+                <option value="A4">A4</option>
+                <option value="A3">A3</option>
+              </select>
+            </label>
+            <label class="print-map-tool-field print-map-orientation-field">
+              <span>方向</span>
+              <select v-model="printMapOptions.orientation">
+                <option value="landscape">横向</option>
+                <option value="portrait">纵向</option>
+              </select>
+            </label>
+            <label class="print-map-tool-field print-map-scale-field">
+              <span>清晰度</span>
+              <select v-model.number="printMapOptions.renderScale">
+                <option v-for="option in printMapScaleOptions" :key="option.value" :value="option.value">
+                  {{ option.name }}
+                </option>
+              </select>
+            </label>
+            <label class="print-map-tool-field print-map-range-field">
+              <span>范围</span>
+              <select v-model="printMapOptions.range">
+                <option v-for="option in printMapRangeOptions" :key="option.value" :value="option.value">
+                  {{ option.name }}
+                </option>
+              </select>
+            </label>
+            <label class="print-map-tool-check"><input v-model="printMapOptions.showTitle" type="checkbox" /> 标题</label>
+            <label class="print-map-tool-check"><input v-model="printMapOptions.showScale" type="checkbox" /> 比例尺</label>
+            <label class="print-map-tool-check"><input v-model="printMapOptions.showNorth" type="checkbox" /> 指北针</label>
+            <label class="print-map-tool-check"><input v-model="printMapOptions.showPointNumber" type="checkbox" /> 点位编号</label>
+            <button class="small-btn light-btn print-map-print-btn" :disabled="printMapPreviewLoading" @click="printMapPreviewByBrowser">打印</button>
           </div>
 
           <button class="close-btn" @click="closePrintMapPreview">×</button>
@@ -13986,14 +14305,18 @@ onBeforeUnmount(() => {
 
         <div class="print-preview-body">
           <div :class="printMapPreviewPaperClass">
-            <div class="print-preview-subtitle print-map-header-meta">
-              <span>项目名称：{{ currentProjectName }}</span>
+            <div v-if="printMapOptions.showTitle" class="print-preview-subtitle print-map-header-meta">
+              <span>项目名称：{{ printMapPreview.projectName || printMapProjectName }}</span>
               <span>点位数量：{{ printMapPreview.pointCount }} 个</span>
               <span>生成时间：{{ printMapPreview.createdAt }}</span>
               <span>纸张：{{ printMapPreview.paperSize }} {{ printMapPreview.orientation === 'landscape' ? '横向' : '纵向' }}</span>
             </div>
             <div class="print-preview-map-frame">
               <img :src="printMapPreview.imageUrl" alt="地图打印预览" />
+              <div class="print-map-preview-zoom-controls" aria-label="底图预览缩放">
+                <button type="button" title="放大预览" @click.stop="adjustPrintMapPreviewZoom(1)">+</button>
+                <button type="button" title="缩小预览" @click.stop="adjustPrintMapPreviewZoom(-1)">−</button>
+              </div>
               <div v-if="printMapOptions.showNorth" class="print-preview-north">
                 <span>↑</span>
                 <strong>N</strong>
@@ -14014,15 +14337,6 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="preview-info">
-          <p><strong>说明：</strong>当前地图打印支持矢量底图高清截图输出。倍率越高，像素密度越高，但生成时间和浏览器占用越高。标准地图为栅格底图，清晰度提升有限；正式打印建议使用工程彩色图或工程浅色图。</p>
-          <p><strong>当前参数：</strong>{{ printMapPreview.optionsText }}</p>
-        </div>
-
-        <div class="preview-footer">
-          <button class="light-btn" @click="printMapPreviewByBrowser">调用浏览器打印</button>
-          <button class="dark-btn" @click="closePrintMapPreview">关闭</button>
-        </div>
       </div>
     </div>
 
